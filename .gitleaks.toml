@@ -1,0 +1,37 @@
+title = "Rumble-2-Flash + OpenWhispr DGX Spark Gitleaks Configuration"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Pinned upstream Hugging Face commit SHA in scripts/config.sh"
+condition = "AND"
+paths = [
+  '''^scripts/config\.sh$''',
+]
+regexTarget = "line"
+regexes = [
+  '''MODEL_REVISION:=?[0-9a-f]{40}''',
+]
+
+[[allowlists]]
+description = "Pinned official Gitleaks release archive SHA-256 in GitHub Actions workflows"
+condition = "AND"
+paths = [
+  '''^\.github/workflows/(ci|release)\.yml$''',
+]
+regexTarget = "line"
+regexes = [
+  '''GITLEAKS_SHA256:\s*['"]?[0-9a-f]{64}['"]?''',
+]
+
+[[allowlists]]
+description = "Git format-patch commit headers in patches/openwhispr/*.patch"
+condition = "AND"
+paths = [
+  '''^patches/openwhispr/.*\.patch$''',
+]
+regexTarget = "line"
+regexes = [
+  '''^From [0-9a-f]{40} ''',
+]

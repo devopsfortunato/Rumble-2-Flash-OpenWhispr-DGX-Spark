@@ -1,0 +1,304 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  GITLEAKS_VERSION: "8.30.1"
+  GITLEAKS_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+
+jobs:
+  gitleaks:
+    name: Secret Scan (Gitleaks)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository (full history)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Download and verify pinned Gitleaks binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          url="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${archive}"
+          tmpdir="$(mktemp -d)"
+          curl -fsSL --retry 3 --retry-delay 3 -o "${tmpdir}/${archive}" "${url}"
+          echo "${GITLEAKS_SHA256}  ${tmpdir}/${archive}" | sha256sum -c -
+          tar -xzf "${tmpdir}/${archive}" -C "${tmpdir}" gitleaks
+          install -m 0755 "${tmpdir}/gitleaks" "${RUNNER_TEMP}/gitleaks"
+          rm -rf "${tmpdir}"
+          "${RUNNER_TEMP}/gitleaks" version
+
+      - name: Run Gitleaks against git history and working tree
+        shell: bash
+        run: |
+          set -euo pipefail
+          "${RUNNER_TEMP}/gitleaks" git --config .gitleaks.toml --redact --verbose
+          "${RUNNER_TEMP}/gitleaks" dir --config .gitleaks.toml --redact --verbose .
+
+  static-checks:
+    name: Pre-commit & Static Checks
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Run pre-commit across all files
+        uses: pre-commit/action@2c7b3805fd2a0fd8c1884dcaebf91fc102a13ecd  # v3.0.1
+        env:
+          GOTOOLCHAIN: auto
+
+      - name: Check bash syntax (bash -n)
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          for f in start.sh stop.sh scripts/*.sh openwhispr/*.sh; do
+            bash -n "$f"
+          done
+
+      - name: Lint shell scripts with ShellCheck
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          shellcheck --version
+          exec_sh=(start.sh stop.sh scripts/prepare.sh openwhispr/*.sh)
+          shellcheck -x "${exec_sh[@]}"
+          shellcheck -s bash -e SC2034 scripts/banner.sh scripts/config.sh
+
+      - name: Compile Python server and tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          py_files=(app/*.py tools/*.py openwhispr/*.py)
+          python3 -m py_compile "${py_files[@]}"
+
+      - name: Verify LF line endings and executable bits
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import pathlib, subprocess, sys
+
+          errors = []
+
+          # 1. Verify strict LF (zero CR bytes) on scripts, patches, tools, configs, and docs.
+          text_globs = [
+              "start.sh",
+              "stop.sh",
+              "scripts/*.sh",
+              "app/*.py",
+              "tools/*.py",
+              "openwhispr/*.py",
+              "openwhispr/*.sh",
+              "openwhispr/*.ps1",
+              "openwhispr/*.json",
+              "openwhispr/*.md",
+              "patches/openwhispr/*.patch",
+              "litellm/*.yaml",
+              ".env.example",
+              ".github/workflows/*.yml",
+              ".pre-commit-config.yaml",
+              ".gitleaks.toml",
+              ".gitattributes",
+              ".gitignore",
+              "CHANGELOG.md",
+              "CONTRIBUTING.md",
+              "README.md",
+              "CREDITS.md",
+          ]
+          checked = []
+          root = pathlib.Path(".")
+          for pattern in text_globs:
+              for path in sorted(root.glob(pattern)):
+                  if path.is_file():
+                      checked.append(path)
+                      if b"\r" in path.read_bytes():
+                          errors.append(f"CR/CRLF line ending detected in {path.as_posix()}")
+
+          if not checked:
+              errors.append("No files matched LF verification globs")
+
+          # 2. Verify executable mode (working tree + git index 100755) on entrypoint scripts.
+          exec_scripts = ["start.sh", "stop.sh", "scripts/prepare.sh"]
+          if (root / "openwhispr/build-from-source.sh").is_file():
+              exec_scripts.append("openwhispr/build-from-source.sh")
+          ls_out = subprocess.check_output(["git", "ls-files", "-s", "--", *exec_scripts], text=True)
+          modes = {}
+          for line in ls_out.splitlines():
+              parts = line.split()
+              if len(parts) >= 4:
+                  modes[parts[3]] = parts[0]
+
+          for rel in exec_scripts:
+              p = root / rel
+              if not p.is_file():
+                  errors.append(f"Missing expected executable script: {rel}")
+                  continue
+              if not (p.stat().st_mode & 0o111):
+                  errors.append(f"Script missing +x bit on disk: {rel}")
+              if modes.get(rel) != "100755":
+                  errors.append(f"Script git index mode is {modes.get(rel)!r}, expected '100755': {rel}")
+
+          if errors:
+              for err in errors:
+                  print(f"::error::{err}", file=sys.stderr)
+              sys.exit(1)
+
+          print(f"Verified LF endings on {len(checked)} files and +x modes on {len(exec_scripts)} entrypoint scripts.")
+          PY
+
+      - name: Verify OpenWhispr patch sequence integrity
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import pathlib, sys
+
+          root = pathlib.Path(".")
+          patch_dir = root / "patches" / "openwhispr"
+          patches = sorted(patch_dir.glob("*.patch")) if patch_dir.is_dir() else []
+          if not patches:
+              print("No patches/openwhispr/*.patch files found; skipping sequence check.")
+              sys.exit(0)
+
+          errors = []
+          for idx, p in enumerate(patches, start=1):
+              prefix = f"{idx:04d}-"
+              if not p.name.startswith(prefix):
+                  errors.append(f"Patch {p.name} out of sequence (expected prefix {prefix})")
+              raw = p.read_bytes()
+              if not raw:
+                  errors.append(f"Patch {p.name} is empty")
+                  continue
+              if b"\r" in raw:
+                  errors.append(f"Patch {p.name} contains CR bytes")
+              text = raw.decode("utf-8", errors="strict")
+              if "diff --git " not in text or "\n@@ " not in text:
+                  errors.append(f"Patch {p.name} missing valid unified diff headers")
+
+          if errors:
+              for err in errors:
+                  print(f"::error::{err}", file=sys.stderr)
+              sys.exit(1)
+
+          print(f"Verified {len(patches)} sequential OpenWhispr patch(es) (0001..{len(patches):04d}).")
+          PY
+
+  conventional-commits:
+    name: Conventional Commits
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Checkout repository (full history)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Validate PR title and commit messages
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PUSH_COMMITS_JSON: ${{ toJson(github.event.commits) }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, re, subprocess, sys
+
+          TYPES = "feat|fix|docs|chore|ci|refactor|perf|test|build|style|revert|ops"
+          CONVENTIONAL_RE = re.compile(rf"^({TYPES})(\([a-z0-9][a-z0-9._/-]*\))?!?: \S.*$")
+          MERGE_RE = re.compile(r"^Merge (pull request|branch|remote-tracking branch|tag) ")
+          REVERT_RE = re.compile(r'^Revert ".*"$')
+
+          def is_valid_commit(subject: str) -> bool:
+              return bool(
+                  CONVENTIONAL_RE.match(subject)
+                  or MERGE_RE.match(subject)
+                  or REVERT_RE.match(subject)
+              )
+
+          event = os.environ.get("EVENT_NAME", "")
+          errors = []
+
+          if event == "pull_request":
+              pr_title = os.environ.get("PR_TITLE", "").strip()
+              if not CONVENTIONAL_RE.match(pr_title):
+                  errors.append(
+                      f"PR title does not follow Conventional Commits: {pr_title!r}"
+                  )
+              else:
+                  print(f"PR title OK: {pr_title}")
+
+              base_sha = os.environ["PR_BASE_SHA"]
+              head_sha = os.environ["PR_HEAD_SHA"]
+              out = subprocess.check_output(
+                  ["git", "log", "--format=%H\x1f%s", f"{base_sha}..{head_sha}"],
+                  text=True,
+              )
+              commits = [line.split("\x1f", 1) for line in out.splitlines() if "\x1f" in line]
+              if not commits:
+                  print("No commits found in PR range.")
+              for sha, subject in commits:
+                  if not is_valid_commit(subject):
+                      errors.append(f"Commit {sha[:10]} does not follow Conventional Commits: {subject!r}")
+                  else:
+                      print(f"Commit OK: {sha[:10]} {subject}")
+
+          elif event == "push":
+              commits_raw = os.environ.get("PUSH_COMMITS_JSON", "[]")
+              commits = json.loads(commits_raw) if commits_raw and commits_raw != "null" else []
+              if not commits:
+                  print("No new commits in push payload; skipping legacy history.")
+              for entry in commits:
+                  sha = str(entry.get("id", ""))[:10]
+                  subject = str(entry.get("message", "")).splitlines()[0] if entry.get("message") else ""
+                  if not is_valid_commit(subject):
+                      errors.append(f"Pushed commit {sha} does not follow Conventional Commits: {subject!r}")
+                  else:
+                      print(f"Commit OK: {sha} {subject}")
+
+          else:
+              subject = subprocess.check_output(["git", "log", "-1", "--format=%s"], text=True).strip()
+              if not is_valid_commit(subject):
+                  errors.append(f"HEAD commit does not follow Conventional Commits: {subject!r}")
+              else:
+                  print(f"HEAD commit OK: {subject}")
+
+          if errors:
+              for err in errors:
+                  print(f"::error::{err}", file=sys.stderr)
+              print(
+                  f"\nExpected format: <type>[optional (scope)][!]: <description>\nAllowed types: {TYPES.replace('|', ', ')}",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+          PY

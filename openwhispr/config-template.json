@@ -1,0 +1,67 @@
+{
+  "_comment": "Reference local-only OpenWhispr configuration wired to DGX Spark via LiteLLM (zero cloud calls). Replace <spark-ip> and YOUR_LITELLM_KEY via the OpenWhispr Settings UI; API keys are stored encrypted under AppData/Roaming/open-whispr/secure-keys/.",
+  "account": {
+    "isSignedIn": false,
+    "skipAuth": true,
+    "autoUpdatesEnabled": false,
+    "autoLearnCorrections": true
+  },
+  "dictation": {
+    "hotkey": "Shift+Tab",
+    "activationMode": "push",
+    "language": "auto",
+    "microphoneSelectionMode": "system",
+    "customDictionary": [
+      "OpenWhispr",
+      "Rumble-2-Flash",
+      "DGX Spark"
+    ]
+  },
+  "transcription": {
+    "transcriptionMode": "self-hosted",
+    "useLocalWhisper": false,
+    "cloudTranscriptionProvider": "custom",
+    "cloudTranscriptionBaseUrl": "http://<spark-ip>:4000/v1",
+    "cloudTranscriptionModel": "rumble-2-flash",
+    "remoteTranscriptionModel": "rumble-2-flash",
+    "apiKeyPlaceholder": "YOUR_LITELLM_KEY"
+  },
+  "meetings": {
+    "meetingTranscriptionMode": "self-hosted",
+    "meetingCloudTranscriptionProvider": "custom",
+    "meetingCloudTranscriptionModel": "rumble-2-flash",
+    "meetingFollowsTranscription": false,
+    "meetingFollowsReasoning": false,
+    "liveSpeakerSeparation": true,
+    "notes": "Requires either the source-built OpenWhispr (patches/openwhispr/) or the binary patcher (openwhispr/patch_openwhispr_meetings.py) so live Note Recording unlocks self-hosted STT."
+  },
+  "uploads": {
+    "uploadTranscriptionMode": "self-hosted",
+    "uploadCloudTranscriptionProvider": "custom",
+    "uploadCloudTranscriptionModel": "rumble-2-flash",
+    "uploadDiarizationEnabled": false
+  },
+  "agents": {
+    "baseUrl": "http://<spark-ip>:4000/v1",
+    "model": "qwen3.8-flash-next-nothink",
+    "alternateModel": "qwen4-35b-a3b",
+    "apiKeyPlaceholder": "YOUR_LITELLM_KEY",
+    "useDictationAgent": true,
+    "voiceAgentScreenContext": true,
+    "dictationAgentMode": "self-hosted",
+    "dictationAgentProvider": "custom",
+    "chatAgentMode": "self-hosted",
+    "chatAgentProvider": "custom",
+    "noteFormattingMode": "self-hosted",
+    "noteFormattingProvider": "custom",
+    "translationMode": "self-hosted",
+    "translationProvider": "custom",
+    "useCleanupModel": false
+  },
+  "localInfrastructure": {
+    "cliBridgeFile": "~/.openwhispr/cli-bridge.json",
+    "cliBridgePort": 8200,
+    "embeddingModel": "all-MiniLM-L6-v2 (ONNX local)",
+    "vectorStore": "Qdrant local (~/.cache/openwhispr/qdrant-data)"
+  }
+}

@@ -1,0 +1,76 @@
+default_install_hook_types:
+  - pre-commit
+  - commit-msg
+default_stages:
+  - pre-commit
+
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: 3e8a8703264a2f4a69428a0aa4dcb512790b2c8c  # frozen: v6.0.0
+    hooks:
+      - id: check-yaml
+      - id: check-json
+      - id: check-merge-conflict
+      - id: check-added-large-files
+        args: ["--maxkb=5120"]
+      - id: mixed-line-ending
+        args: ["--fix=lf"]
+      - id: trailing-whitespace
+        exclude: '^patches/.*\.patch$'
+      - id: end-of-file-fixer
+        exclude: '^patches/.*\.patch$'
+      - id: check-executables-have-shebangs
+        exclude: '^scripts/(banner|config)\.sh$'
+      - id: check-shebang-scripts-are-executable
+        exclude: '^(tools|openwhispr)/.*\.py$'
+
+  - repo: https://github.com/shellcheck-py/shellcheck-py
+    rev: 745eface02aef23e168a8afb6b5737818efbea95  # frozen: v0.11.0.1
+    hooks:
+      - id: shellcheck
+        name: shellcheck (executable scripts)
+        exclude: '^scripts/(banner|config)\.sh$'
+        args: ["-x"]
+      - id: shellcheck
+        name: shellcheck (sourced libraries)
+        files: '^scripts/(banner|config)\.sh$'
+        args: ["-s", "bash", "-e", "SC2034"]
+
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: 83d9cd684c87d95d656c1458ef04895a7f1cbd8e  # frozen: v8.30.1
+    hooks:
+      - id: gitleaks
+        args: ["--config", ".gitleaks.toml"]
+
+  - repo: https://github.com/compilerla/conventional-pre-commit
+    rev: 33b50eb042bee26eac0ee96ad84aa9c1b4dccdd8  # frozen: v4.5.0
+    hooks:
+      - id: conventional-pre-commit
+        stages: [commit-msg]
+        args:
+          - feat
+          - fix
+          - docs
+          - chore
+          - ci
+          - refactor
+          - perf
+          - test
+          - build
+          - style
+          - revert
+          - ops
+
+  - repo: local
+    hooks:
+      - id: bash-syntax-check
+        name: bash -n syntax check
+        entry: bash -c 'for f in "$@"; do bash -n "$f" || exit 1; done' --
+        language: system
+        files: '\.sh$'
+        types: [shell]
+      - id: python-py-compile
+        name: python3 -m py_compile
+        entry: python3 -m py_compile
+        language: system
+        files: '^(app|tools|openwhispr)/.*\.py$'

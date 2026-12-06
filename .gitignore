@@ -1,0 +1,32 @@
+# Per-machine files, never part of the repository
+.build/
+work/
+scripts/local.sh
+.env
+AGENTS.md
+
+# Local recordings, transcripts, and scratch artifacts
+meetings/
+meetings-test/
+*.wav
+*.raw
+*.mp3
+*.m4a
+*.webm
+
+# Notes and scratch files
+HANDOFF*.md
+*-PROMPT.md
+STATUS.md
+PLAN.md
+NOTES*.md
+*.bak
+*.orig
+*.rej
+*.log
+
+# Python caches & virtualenvs
+__pycache__/
+*.py[cod]
+.venv/
+venv/

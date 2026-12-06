@@ -1,0 +1,25 @@
+# Enforce LF line endings across all scripts, patches, tooling, configs, and docs.
+* text=auto eol=lf
+
+*.sh text eol=lf
+*.patch text eol=lf
+*.py text eol=lf
+*.ps1 text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.md text eol=lf
+*.toml text eol=lf
+*.json text eol=lf
+.env.example text eol=lf
+.pre-commit-config.yaml text eol=lf
+.gitattributes text eol=lf
+.gitignore text eol=lf
+.gitleaks.toml text eol=lf
+LICENSE text eol=lf
+NOTICE text eol=lf
+
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.wav binary

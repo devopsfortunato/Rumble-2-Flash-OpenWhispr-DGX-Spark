@@ -1,0 +1,1098 @@
+From 6c4c19374d4a82719dadc2fc8bea999b83ccb69d Mon Sep 17 00:00:00 2001
+From: alfonso fortunato <alfofed@gmail.com>
+Date: Sun, 6 Dec 2026 14:42:22 +0100
+Subject: [PATCH] feat(meetings): support self-hosted endpoints for live Note
+ Recording
+
+---
+ src/components/MeetingRecordingMount.tsx      |   1 +
+ src/components/settings/MeetingSettings.tsx   |  44 +++-
+ src/helpers/ipcHandlers.js                    |  69 +++++-
+ src/helpers/meetingStreamingProviders.js      |   7 +-
+ src/helpers/meetingTranscriptionRouting.js    |  28 ++-
+ src/helpers/productPolicy.js                  |   1 +
+ src/helpers/selfHostedMeetingTranscription.js | 194 +++++++++++++++
+ src/helpers/selfHostedSttHeaders.js           |  15 +-
+ src/stores/meetingRecordingStore.ts           |   3 +
+ src/stores/settingsStore.ts                   |  27 +-
+ src/types/electron.ts                         |   4 +
+ .../helpers/meetingStreamingProviders.test.js |   5 +-
+ .../meetingTranscriptionRouting.test.js       |  43 +++-
+ .../selfHostedMeetingTranscription.test.js    | 231 ++++++++++++++++++
+ test/helpers/selfHostedSttHeaders.test.js     |  20 +-
+ 15 files changed, 656 insertions(+), 36 deletions(-)
+ create mode 100644 src/helpers/selfHostedMeetingTranscription.js
+ create mode 100644 test/helpers/selfHostedMeetingTranscription.test.js
+
+diff --git a/src/components/MeetingRecordingMount.tsx b/src/components/MeetingRecordingMount.tsx
+index d7ba3603a..717706d3d 100644
+--- a/src/components/MeetingRecordingMount.tsx
++++ b/src/components/MeetingRecordingMount.tsx
+@@ -62,6 +62,7 @@ const MEETING_ERROR_KEYS: Record<string, string> = {
+   // An enterprise recording ended because the active workspace changed.
+   workspaceChanged: "notes.meeting.stoppedWorkspaceChanged",
+   unsupportedSelfHosted: "notes.meeting.unsupportedSelfHosted",
++  missingSelfHostedUrl: "notes.actions.errors.noEndpoint",
+   unsupportedProvider: "notes.meeting.unsupportedProvider",
+   noProviderSelected: "notes.meeting.noProviderSelected",
+   // The connection retries ran out while the note wasn't open to say so in place.
+diff --git a/src/components/settings/MeetingSettings.tsx b/src/components/settings/MeetingSettings.tsx
+index 89c326b84..b5d5b1290 100644
+--- a/src/components/settings/MeetingSettings.tsx
++++ b/src/components/settings/MeetingSettings.tsx
+@@ -18,6 +18,7 @@ import type { InferenceModeOption } from "../ui/SettingsSection";
+ import { Toggle } from "../ui/toggle";
+ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select";
+ import TranscriptionModelPicker from "../TranscriptionModelPicker";
++import SelfHostedPanel from "../SelfHostedPanel";
+ import type { InferenceMode } from "../../types/electron";
+ import {
+   getMeetingStreamingTranscriptionProviders,
+@@ -110,6 +111,17 @@ export function MeetingTranscriptionPanel() {
+     meetingCloudTranscriptionBaseUrl,
+     setMeetingCloudTranscriptionBaseUrl,
+     setMeetingCloudTranscriptionMode,
++    meetingRemoteTranscriptionUrl,
++    setMeetingRemoteTranscriptionUrl,
++    meetingRemoteTranscriptionModel,
++    setMeetingRemoteTranscriptionModel,
++    remoteTranscriptionUrl,
++    remoteTranscriptionModel,
++    cloudTranscriptionProvider,
++    cloudTranscriptionModel,
++    cloudTranscriptionBaseUrl,
++    selfHostedSttHeaders,
++    setSelfHostedSttHeaders,
+     enterpriseTranscriptionSetupMode,
+   } = settings;
+   const managed = useManagedScopeResolution(
+@@ -161,8 +173,6 @@ export function MeetingTranscriptionPanel() {
+         label: t("settingsPage.transcription.modes.selfHosted"),
+         description: t("settingsPage.transcription.modes.selfHostedDesc"),
+         icon: <Network className="w-4 h-4" />,
+-        disabled: true,
+-        badge: t("common.comingSoon"),
+       },
+     ],
+     "transcription",
+@@ -174,7 +184,6 @@ export function MeetingTranscriptionPanel() {
+   );
+   const handleTranscriptionModeSelect = (mode: InferenceMode) => {
+     if (!isModeAllowed(mode)) return;
+-    if (mode === "self-hosted") return;
+     if (mode === "openwhispr" && !isSignedIn) {
+       requestSignIn();
+       return;
+@@ -187,6 +196,24 @@ export function MeetingTranscriptionPanel() {
+       return;
+     }
+     if (mode === effectiveTranscriptionMode) return;
++    if (mode === "self-hosted") {
++      if (!meetingRemoteTranscriptionUrl.trim()) {
++        const fallbackUrl =
++          remoteTranscriptionUrl.trim() ||
++          meetingCloudTranscriptionBaseUrl.trim() ||
++          cloudTranscriptionBaseUrl.trim();
++        if (fallbackUrl) setMeetingRemoteTranscriptionUrl(fallbackUrl);
++      }
++      if (!meetingRemoteTranscriptionModel.trim()) {
++        const fallbackModel =
++          remoteTranscriptionModel.trim() ||
++          (meetingCloudTranscriptionProvider === "custom"
++            ? meetingCloudTranscriptionModel.trim()
++            : "") ||
++          (cloudTranscriptionProvider === "custom" ? cloudTranscriptionModel.trim() : "");
++        if (fallbackModel) setMeetingRemoteTranscriptionModel(fallbackModel);
++      }
++    }
+     setMeetingTranscriptionMode(mode);
+     setMeetingUseLocalWhisper(mode === "local");
+     setMeetingCloudTranscriptionMode(mode === "openwhispr" ? "openwhispr" : "byok");
+@@ -281,6 +308,17 @@ export function MeetingTranscriptionPanel() {
+       {managed.kind === "manual" &&
+         effectiveTranscriptionMode === "local" &&
+         renderTranscriptionPicker("local")}
++      {managed.kind === "manual" && effectiveTranscriptionMode === "self-hosted" && (
++        <SelfHostedPanel
++          service="transcription"
++          url={meetingRemoteTranscriptionUrl}
++          onUrlChange={setMeetingRemoteTranscriptionUrl}
++          model={meetingRemoteTranscriptionModel}
++          onModelChange={setMeetingRemoteTranscriptionModel}
++          headers={selfHostedSttHeaders.meeting}
++          onHeadersChange={(rows) => setSelfHostedSttHeaders("meeting", rows)}
++        />
++      )}
+       <MeetingSpeakerDetectionRow />
+       <MeetingMicChannelRow />
+       <MeetingEchoCancellationRow />
+diff --git a/src/helpers/ipcHandlers.js b/src/helpers/ipcHandlers.js
+index 2000d4171..b3b28e1fb 100644
+--- a/src/helpers/ipcHandlers.js
++++ b/src/helpers/ipcHandlers.js
+@@ -1,4 +1,8 @@
+ const { parseSelfHostedSttHeaders, selfHostedSttRequest } = require("./selfHostedSttHeaders.js");
++const {
++  normalizeSelfHostedMeetingEndpoint,
++  transcribeSelfHostedMeetingChunk,
++} = require("./selfHostedMeetingTranscription.js");
+ const {
+   registryData: modelRegistryData,
+   getRunnableSpeechModel,
+@@ -6011,7 +6015,7 @@ class IPCHandlers {
+     });
+ 
+     const isMeetingSpeechModelInUse = (family, model) => {
+-      if (!meetingLocalMode) return false;
++      if (!meetingLocalMode || meetingLocalProvider === "self-hosted") return false;
+       const activeFamily = isSherpaLocalProvider(meetingLocalProvider) ? "parakeet" : "whisper";
+       if (family && family !== activeFamily) return false;
+       if (model == null || model === meetingLocalModel) return true;
+@@ -7389,7 +7393,9 @@ class IPCHandlers {
+     };
+     const retainedSpeechModels = (inUse) => {
+       const selected = Array.isArray(inUse) ? inUse : [];
+-      return meetingLocalMode ? [...selected, meetingLocalModel] : selected;
++      return meetingLocalMode && meetingLocalProvider !== "self-hosted" && meetingLocalModel
++        ? [...selected, meetingLocalModel]
++        : selected;
+     };
+     ipcMain.handle("list-retired-local-models", (_event, inUse) =>
+       require("./retiredLocalModels").listRetiredLocalModels(
+@@ -12649,6 +12655,7 @@ class IPCHandlers {
+     let meetingLocalProvider = null;
+     let meetingLocalModel = null;
+     let meetingLocalLanguage = null;
++    let meetingSelfHostedConfig = null;
+     // The pass that is transcribing buffered audio, if any. Stop and rollback
+     // await it: a pass that finished after the reset would push its finals into
+     // the next session and send them to no window.
+@@ -13120,6 +13127,16 @@ class IPCHandlers {
+       const wav = pcm16ToWav(pcm16k);
+ 
+       const transcribeChunk = () => {
++        if (meetingLocalProvider === "self-hosted") {
++          return transcribeSelfHostedMeetingChunk({
++            wavBuffer: wav,
++            baseUrl: meetingSelfHostedConfig?.baseUrl,
++            model: meetingSelfHostedConfig?.model || meetingLocalModel,
++            language: meetingSelfHostedConfig?.language ?? meetingLocalLanguage,
++            storedHeadersJson: this.environmentManager.getSelfHostedSttHeaders(),
++            customApiKey: this.environmentManager.getCustomTranscriptionKey(),
++          });
++        }
+         if (isSherpaLocalProvider(meetingLocalProvider)) {
+           return this.parakeetManager.transcribeLocalParakeet(wav, {
+             model: meetingLocalModel,
+@@ -13361,6 +13378,7 @@ class IPCHandlers {
+       meetingLocalProvider = null;
+       meetingLocalModel = null;
+       meetingLocalLanguage = null;
++      meetingSelfHostedConfig = null;
+       meetingPendingMicChunks = [];
+       meetingSystemChunkReceivedAt = null;
+       resetPendingMicFinals();
+@@ -13964,6 +13982,15 @@ class IPCHandlers {
+         return { success: true };
+       }
+ 
++      if (options.provider === "self-hosted") {
++        try {
++          normalizeSelfHostedMeetingEndpoint(options.baseUrl);
++        } catch (error) {
++          return { success: false, error: error.message, code: error.code };
++        }
++        return { success: true };
++      }
++
+       const { mode: systemAudioMode } = await getMeetingSystemAudioPlan();
+       const requestedConnectionKey = getMeetingConnectionKey(options);
+       assertMeetingCredential(options, startingKey);
+@@ -14177,15 +14204,30 @@ class IPCHandlers {
+           });
+         }
+ 
+-        if (options.provider === "local") {
++        if (options.provider === "local" || options.provider === "self-hosted") {
++          const isSelfHostedMeeting = options.provider === "self-hosted";
++          if (isSelfHostedMeeting) {
++            normalizeSelfHostedMeetingEndpoint(options.baseUrl);
++          }
+           await disconnectMeetingStreaming();
+           // The reset clears the options and window this start already chose.
+           meetingConnectionOptions = options;
+           meetingConnectionWin = BrowserWindow.fromWebContents(event.sender);
+           meetingLocalMode = true;
+-          meetingLocalProvider = options.localProvider || "whisper";
+-          meetingLocalModel = options.localModel || null;
++          meetingLocalProvider = isSelfHostedMeeting
++            ? "self-hosted"
++            : options.localProvider || "whisper";
++          meetingLocalModel = isSelfHostedMeeting
++            ? options.model || null
++            : options.localModel || null;
+           meetingLocalLanguage = options.language || null;
++          meetingSelfHostedConfig = isSelfHostedMeeting
++            ? {
++                baseUrl: options.baseUrl,
++                model: options.model || "",
++                language: options.language || null,
++              }
++            : null;
+           meetingLocalWin = BrowserWindow.fromWebContents(event.sender);
+           meetingLocalBuffers = { mic: [], system: [] };
+           meetingLocalTranscript = "";
+@@ -14201,14 +14243,19 @@ class IPCHandlers {
+             event,
+             systemAudioMode,
+             systemAudioStrategy,
+-            "in local meeting mode"
++            isSelfHostedMeeting ? "in self-hosted meeting mode" : "in local meeting mode"
+           ));
+ 
+-          debugLogger.debug("Meeting transcription started in local mode", {
+-            provider: meetingLocalProvider,
+-            systemAudioMode,
+-            systemAudioStrategy,
+-          });
++          debugLogger.debug(
++            isSelfHostedMeeting
++              ? "Meeting transcription started in self-hosted mode"
++              : "Meeting transcription started in local mode",
++            {
++              provider: meetingLocalProvider,
++              systemAudioMode,
++              systemAudioStrategy,
++            }
++          );
+ 
+           return await completeStart({
+             success: true,
+diff --git a/src/helpers/meetingStreamingProviders.js b/src/helpers/meetingStreamingProviders.js
+index 82ffba46b..9ac5d81e8 100644
+--- a/src/helpers/meetingStreamingProviders.js
++++ b/src/helpers/meetingStreamingProviders.js
+@@ -20,7 +20,11 @@ const STREAMING_CLIENT_BY_PROVIDER = {
+ 
+ // Derived from the registry so an allowed provider can never lack a client
+ // class and silently fall through to the OpenAI default.
+-const ALLOWED_MEETING_PROVIDERS = new Set(["local", ...Object.keys(STREAMING_CLIENT_BY_PROVIDER)]);
++const ALLOWED_MEETING_PROVIDERS = new Set([
++  "local",
++  "self-hosted",
++  ...Object.keys(STREAMING_CLIENT_BY_PROVIDER),
++]);
+ 
+ const getMeetingStreamingClient = (provider) => {
+   const StreamingClient = STREAMING_CLIENT_BY_PROVIDER[provider];
+@@ -34,6 +38,7 @@ const getMeetingConnectionKey = (options = {}, credentialGeneration = null) =>
+   JSON.stringify({
+     provider: options.provider,
+     model: options.model,
++    baseUrl: options.baseUrl,
+     language: options.language,
+     mode: options.mode,
+     sarvamMode: options.sarvamMode,
+diff --git a/src/helpers/meetingTranscriptionRouting.js b/src/helpers/meetingTranscriptionRouting.js
+index df9045292..265a4d06c 100644
+--- a/src/helpers/meetingTranscriptionRouting.js
++++ b/src/helpers/meetingTranscriptionRouting.js
+@@ -52,6 +52,9 @@ export function resolveMeetingTranscriptionOptions({
+   cohereModel,
+   selectedProvider,
+   selectedModel,
++  remoteTranscriptionUrl,
++  remoteTranscriptionModel,
++  cloudTranscriptionBaseUrl,
+   byokProviders,
+   managedProviders,
+   sarvamMode,
+@@ -83,12 +86,27 @@ export function resolveMeetingTranscriptionOptions({
+     };
+   }
+ 
+-  // These two are reachable from a settings copy the user never made by hand —
+-  // the 1.6.10 follow-flag migration carried a dictation choice Note Recording
+-  // cannot serve — so they are sentinels that MeetingRecordingMount translates,
+-  // not English sentences. Anything after the colon is an argument.
+   if (transcriptionMode === "self-hosted") {
+-    throw new Error("unsupportedSelfHosted");
++    const baseUrl =
++      (typeof remoteTranscriptionUrl === "string" && remoteTranscriptionUrl.trim()) ||
++      (typeof cloudTranscriptionBaseUrl === "string" && cloudTranscriptionBaseUrl.trim()) ||
++      "";
++    if (!baseUrl) {
++      throw new Error("missingSelfHostedUrl");
++    }
++    const model =
++      (typeof remoteTranscriptionModel === "string" && remoteTranscriptionModel.trim()) ||
++      (selectedProvider === "custom" && typeof selectedModel === "string"
++        ? selectedModel.trim()
++        : "") ||
++      "";
++    return {
++      provider: "self-hosted",
++      mode: "self-hosted",
++      baseUrl,
++      model,
++      language,
++    };
+   }
+ 
+   if (transcriptionMode !== "providers") {
+diff --git a/src/helpers/productPolicy.js b/src/helpers/productPolicy.js
+index 9b557d5da..7223b8dac 100644
+--- a/src/helpers/productPolicy.js
++++ b/src/helpers/productPolicy.js
+@@ -33,6 +33,7 @@ function policyRefusalKey(snapshot) {
+ 
+ function realtimeSelection(options = {}, provider = options.provider ?? "openai-realtime") {
+   if (provider === "local") return { mode: "local", provider };
++  if (provider === "self-hosted") return { mode: "self-hosted", provider: "self-hosted" };
+   if (provider === "enterprise-realtime")
+     return { mode: "enterprise", provider: options.managedContext?.provider };
+   const byok = options.mode === "byok" || SAVED_KEY_PROVIDERS.has(provider);
+diff --git a/src/helpers/selfHostedMeetingTranscription.js b/src/helpers/selfHostedMeetingTranscription.js
+new file mode 100644
+index 000000000..12e678383
+--- /dev/null
++++ b/src/helpers/selfHostedMeetingTranscription.js
+@@ -0,0 +1,194 @@
++const { parseSelfHostedSttHeaders, selfHostedSttRequest } = require("./selfHostedSttHeaders.js");
++
++const SUFFIX_REPLACEMENTS = [
++  [/\/v1\/chat\/completions$/i, "/v1"],
++  [/\/chat\/completions$/i, ""],
++  [/\/v1\/responses$/i, "/v1"],
++  [/\/responses$/i, ""],
++  [/\/v1\/models$/i, "/v1"],
++  [/\/models$/i, ""],
++  [/\/v1\/audio\/transcriptions$/i, "/v1"],
++  [/\/audio\/transcriptions$/i, ""],
++  [/\/v1\/audio\/translations$/i, "/v1"],
++  [/\/audio\/translations$/i, ""],
++];
++
++function splitUrlDecorators(value) {
++  let path = value;
++  let hash = "";
++  const hashIndex = path.indexOf("#");
++  if (hashIndex >= 0) {
++    hash = path.slice(hashIndex);
++    path = path.slice(0, hashIndex);
++  }
++  let query = "";
++  const queryIndex = path.indexOf("?");
++  if (queryIndex >= 0) {
++    query = path.slice(queryIndex);
++    path = path.slice(0, queryIndex);
++  }
++  return { path, query, hash };
++}
++
++/**
++ * Normalizes a configured self-hosted base URL into an OpenAI-compatible
++ * `/audio/transcriptions` endpoint URL.
++ * @param {string} rawUrl
++ * @returns {string}
++ */
++function normalizeSelfHostedMeetingEndpoint(rawUrl) {
++  const trimmed = typeof rawUrl === "string" ? rawUrl.trim() : "";
++  if (!trimmed) {
++    throw Object.assign(new Error("Self-hosted transcription URL is not configured"), {
++      code: "MISSING_SELF_HOSTED_URL",
++    });
++  }
++
++  let parsed;
++  try {
++    parsed = new URL(trimmed);
++  } catch {
++    throw Object.assign(new Error("Self-hosted transcription URL is invalid"), {
++      code: "INVALID_SELF_HOSTED_URL",
++    });
++  }
++
++  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
++    throw Object.assign(new Error("Self-hosted transcription URL must use HTTP or HTTPS"), {
++      code: "INVALID_SELF_HOSTED_URL",
++    });
++  }
++
++  const { path: rawPath, query, hash } = splitUrlDecorators(trimmed);
++  let base = rawPath;
++  for (const [pattern, replacement] of SUFFIX_REPLACEMENTS) {
++    if (pattern.test(base)) {
++      base = base.replace(pattern, replacement).replace(/\/+$/, "");
++    }
++  }
++  base = base.replace(/\/+$/, "");
++  return `${base}/audio/transcriptions${query}${hash}`;
++}
++
++/**
++ * Resolves HTTP headers and redirect policy for a self-hosted meeting chunk.
++ * Uses meeting-specific custom headers when present, falling back to dictation
++ * self-hosted headers, and attaches the saved custom transcription API key as
++ * Bearer auth when no Authorization header is already supplied.
++ * @param {{ storedHeadersJson?: string, customApiKey?: string }} [options]
++ * @returns {{ headers: Record<string, string>, redirect: "error" | "follow" }}
++ */
++function resolveSelfHostedMeetingRequestHeaders({ storedHeadersJson = "", customApiKey = "" } = {}) {
++  const parsed = parseSelfHostedSttHeaders(storedHeadersJson);
++  const rows = parsed.meeting?.length ? parsed.meeting : parsed.dictation || [];
++  const hasExplicitAuth = rows.some(
++    (row) => typeof row?.name === "string" && row.name.trim().toLowerCase() === "authorization"
++  );
++  const trimmedKey = typeof customApiKey === "string" ? customApiKey.trim() : "";
++  const auth = !hasExplicitAuth && trimmedKey ? { Authorization: `Bearer ${trimmedKey}` } : {};
++  return selfHostedSttRequest(rows, auth);
++}
++
++/**
++ * POSTs one 16 kHz mono WAV meeting chunk to a self-hosted OpenAI-compatible
++ * `/audio/transcriptions` server.
++ * @param {{
++ *   wavBuffer: Buffer | Uint8Array,
++ *   baseUrl: string,
++ *   model?: string,
++ *   language?: string | null,
++ *   storedHeadersJson?: string,
++ *   customApiKey?: string,
++ *   fetchImpl?: typeof fetch,
++ *   signal?: AbortSignal,
++ * }} options
++ * @returns {Promise<{ success: true, text: string }>}
++ */
++async function transcribeSelfHostedMeetingChunk({
++  wavBuffer,
++  baseUrl,
++  model = "",
++  language = null,
++  storedHeadersJson = "",
++  customApiKey = "",
++  fetchImpl = fetch,
++  signal,
++}) {
++  const endpoint = normalizeSelfHostedMeetingEndpoint(baseUrl);
++  const { headers, redirect } = resolveSelfHostedMeetingRequestHeaders({
++    storedHeadersJson,
++    customApiKey,
++  });
++
++  const formData = new FormData();
++  const payload = wavBuffer instanceof Uint8Array ? wavBuffer : Buffer.from(wavBuffer);
++  formData.append("file", new Blob([payload], { type: "audio/wav" }), "chunk.wav");
++
++  const trimmedModel = typeof model === "string" ? model.trim() : "";
++  formData.append("model", trimmedModel || "whisper-1");
++
++  const trimmedLang = typeof language === "string" ? language.trim() : "";
++  if (trimmedLang && trimmedLang !== "auto") {
++    formData.append("language", trimmedLang);
++  }
++
++  const response = await fetchImpl(endpoint, {
++    method: "POST",
++    headers,
++    body: formData,
++    redirect: redirect === "error" ? "manual" : redirect,
++    ...(signal ? { signal } : {}),
++  });
++
++  if (response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400)) {
++    throw Object.assign(
++      new Error("Self-hosted transcription endpoint redirected while custom headers are set"),
++      { code: "SELF_HOSTED_REDIRECTED" }
++    );
++  }
++
++  if (!response.ok) {
++    let detail = "";
++    try {
++      const errText = await response.text();
++      if (errText) {
++        try {
++          const parsedErr = JSON.parse(errText);
++          detail = parsedErr?.error?.message || parsedErr?.error || parsedErr?.detail || errText;
++        } catch {
++          detail = errText;
++        }
++      }
++    } catch {}
++    const snippet = String(detail).trim().slice(0, 240);
++    throw Object.assign(
++      new Error(
++        snippet
++          ? `Self-hosted transcription failed (HTTP ${response.status}): ${snippet}`
++          : `Self-hosted transcription failed (HTTP ${response.status})`
++      ),
++      { statusCode: response.status }
++    );
++  }
++
++  const contentType = response.headers?.get?.("content-type") || "";
++  if (contentType.includes("application/json")) {
++    const data = await response.json();
++    return { success: true, text: typeof data?.text === "string" ? data.text.trim() : "" };
++  }
++
++  const rawText = await response.text();
++  try {
++    const data = JSON.parse(rawText);
++    if (data && typeof data.text === "string") {
++      return { success: true, text: data.text.trim() };
++    }
++  } catch {}
++  return { success: true, text: rawText.trim() };
++}
++
++module.exports = {
++  normalizeSelfHostedMeetingEndpoint,
++  resolveSelfHostedMeetingRequestHeaders,
++  transcribeSelfHostedMeetingChunk,
++};
+diff --git a/src/helpers/selfHostedSttHeaders.js b/src/helpers/selfHostedSttHeaders.js
+index 9369e8385..734ad534b 100644
+--- a/src/helpers/selfHostedSttHeaders.js
++++ b/src/helpers/selfHostedSttHeaders.js
+@@ -1,7 +1,7 @@
+ import { PROVIDER_ERROR_CODES, SELF_HOSTED_NAME, providerError } from "./providerHttpErrors.js";
+ 
+ /** @typedef {{ name: string, value: string }} SelfHostedSttHeader */
+-/** @typedef {{ dictation: SelfHostedSttHeader[], upload: SelfHostedSttHeader[] }} SelfHostedSttHeaders */
++/** @typedef {{ dictation: SelfHostedSttHeader[], upload: SelfHostedSttHeader[], meeting: SelfHostedSttHeader[] }} SelfHostedSttHeaders */
+ 
+ const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
+ const INVALID_HEADER_VALUE = /[^\t\x20-\x7e\x80-\xff]/;
+@@ -48,7 +48,11 @@ export function parseSelfHostedSttHeaders(serialized) {
+   try {
+     parsed = serialized ? JSON.parse(serialized) : null;
+   } catch {}
+-  return { dictation: rowsOf(parsed?.dictation), upload: rowsOf(parsed?.upload) };
++  return {
++    dictation: rowsOf(parsed?.dictation),
++    upload: rowsOf(parsed?.upload),
++    meeting: rowsOf(parsed?.meeting),
++  };
+ }
+ 
+ /**
+@@ -59,7 +63,7 @@ export function parseSelfHostedSttHeaders(serialized) {
+  */
+ export function reconcileSelfHostedSttHeaders(current, serialized) {
+   const published = parseSelfHostedSttHeaders(serialized);
+-  for (const surface of ["dictation", "upload"]) {
++  for (const surface of ["dictation", "upload", "meeting"]) {
+     const saved = published[surface];
+     const currentRows = rowsOf(current?.[surface]);
+     const local = currentRows.filter(hasContent);
+@@ -84,8 +88,11 @@ export function serializeSelfHostedSttHeaders(headers) {
+   const kept = {
+     dictation: rowsOf(headers.dictation).filter(hasContent),
+     upload: rowsOf(headers.upload).filter(hasContent),
++    meeting: rowsOf(headers.meeting).filter(hasContent),
+   };
+-  return kept.dictation.length || kept.upload.length ? JSON.stringify(kept) : "";
++  return kept.dictation.length || kept.upload.length || kept.meeting.length
++    ? JSON.stringify(kept)
++    : "";
+ }
+ 
+ /**
+diff --git a/src/stores/meetingRecordingStore.ts b/src/stores/meetingRecordingStore.ts
+index 2072901f7..e1dcf987d 100644
+--- a/src/stores/meetingRecordingStore.ts
++++ b/src/stores/meetingRecordingStore.ts
+@@ -287,6 +287,9 @@ const getMeetingTranscriptionOptions = (cloudForThisRecording = false) => {
+       cohereModel: resolved.cohereModel,
+       selectedProvider: resolved.cloudTranscriptionProvider,
+       selectedModel: resolved.cloudTranscriptionModel,
++      remoteTranscriptionUrl: resolved.remoteTranscriptionUrl,
++      remoteTranscriptionModel: resolved.remoteTranscriptionModel,
++      cloudTranscriptionBaseUrl: resolved.cloudTranscriptionBaseUrl,
+       byokProviders: getMeetingStreamingTranscriptionProviders(),
+       managedProviders: useStreamingProvidersStore.getState().providers,
+       sarvamMode: state.meetingSarvamMode,
+diff --git a/src/stores/settingsStore.ts b/src/stores/settingsStore.ts
+index ffa88b95c..6aff1e655 100644
+--- a/src/stores/settingsStore.ts
++++ b/src/stores/settingsStore.ts
+@@ -759,6 +759,7 @@ const MEETING_TRANSCRIPTION_PAIRS: ReadonlyArray<[string, string]> = [
+   ["transcriptionMode", "meetingTranscriptionMode"],
+   ["remoteTranscriptionType", "meetingRemoteTranscriptionType"],
+   ["remoteTranscriptionUrl", "meetingRemoteTranscriptionUrl"],
++  ["remoteTranscriptionModel", "meetingRemoteTranscriptionModel"],
+ ];
+ const MEETING_REASONING_PAIRS: ReadonlyArray<[string, string]> = [
+   ["reasoningProvider", "meetingReasoningProvider"],
+@@ -1198,8 +1199,8 @@ function migrateRetiredCloudModels() {
+ migrateRetiredCloudModels();
+ 
+ export type SelfHostedSttHeader = { name: string; value: string };
+-// Dictation and uploads post to different self-hosted servers (#2049).
+-export type SelfHostedSttSurface = "dictation" | "upload";
++// Dictation, uploads, and meetings can each point to a self-hosted server (#2049).
++export type SelfHostedSttSurface = "dictation" | "upload" | "meeting";
+ 
+ export interface SettingsState
+   extends
+@@ -1276,6 +1277,7 @@ export interface SettingsState
+   meetingCloudTranscriptionMode: string;
+   meetingRemoteTranscriptionType: SelfHostedType;
+   meetingRemoteTranscriptionUrl: string;
++  meetingRemoteTranscriptionModel: string;
+ 
+   uploadTranscriptionMode: InferenceMode;
+   uploadUseLocalWhisper: boolean;
+@@ -1397,6 +1399,7 @@ export interface SettingsState
+   setMeetingCloudTranscriptionMode: (value: string) => void;
+   setMeetingRemoteTranscriptionType: (type: SelfHostedType) => void;
+   setMeetingRemoteTranscriptionUrl: (url: string) => void;
++  setMeetingRemoteTranscriptionModel: (model: string) => void;
+ 
+   setUploadTranscriptionMode: (mode: InferenceMode) => void;
+   setUploadUseLocalWhisper: (value: boolean) => void;
+@@ -2112,7 +2115,7 @@ export const useSettingsStore = create<SettingsState>()((set, get) => ({
+   })(),
+   remoteTranscriptionUrl: readString("remoteTranscriptionUrl", ""),
+   remoteTranscriptionModel: readString("remoteTranscriptionModel", ""),
+-  selfHostedSttHeaders: { dictation: [], upload: [] },
++  selfHostedSttHeaders: { dictation: [], upload: [], meeting: [] },
+   cleanupMode: (() => {
+     const v = readString("cleanupMode", "openwhispr");
+     if (
+@@ -2148,6 +2151,7 @@ export const useSettingsStore = create<SettingsState>()((set, get) => ({
+     return v === "openai-compatible" ? "openai-compatible" : ("lan" as SelfHostedType);
+   })(),
+   meetingRemoteTranscriptionUrl: readString("meetingRemoteTranscriptionUrl", ""),
++  meetingRemoteTranscriptionModel: readString("meetingRemoteTranscriptionModel", ""),
+ 
+   uploadTranscriptionMode: (() => {
+     const v = readString("uploadTranscriptionMode", "openwhispr");
+@@ -2254,6 +2258,7 @@ export const useSettingsStore = create<SettingsState>()((set, get) => ({
+     type: SelfHostedType
+   ) => void,
+   setMeetingRemoteTranscriptionUrl: createStringSetter("meetingRemoteTranscriptionUrl"),
++  setMeetingRemoteTranscriptionModel: createStringSetter("meetingRemoteTranscriptionModel"),
+ 
+   setUploadTranscriptionMode: createStringSetter("uploadTranscriptionMode") as (
+     mode: InferenceMode
+@@ -3285,6 +3290,7 @@ export interface ResolvedMeetingTranscription {
+   transcriptionMode: InferenceMode;
+   remoteTranscriptionType: SelfHostedType;
+   remoteTranscriptionUrl: string;
++  remoteTranscriptionModel: string;
+ }
+ 
+ export const selectResolvedMeetingTranscription = (
+@@ -3309,7 +3315,20 @@ export const selectResolvedMeetingTranscription = (
+   cloudTranscriptionMode: state.meetingCloudTranscriptionMode || state.cloudTranscriptionMode,
+   transcriptionMode: state.meetingTranscriptionMode,
+   remoteTranscriptionType: state.meetingRemoteTranscriptionType,
+-  remoteTranscriptionUrl: state.meetingRemoteTranscriptionUrl || state.remoteTranscriptionUrl,
++  remoteTranscriptionUrl:
++    state.meetingRemoteTranscriptionUrl ||
++    state.remoteTranscriptionUrl ||
++    state.meetingCloudTranscriptionBaseUrl ||
++    state.cloudTranscriptionBaseUrl ||
++    "",
++  remoteTranscriptionModel:
++    state.meetingRemoteTranscriptionModel ||
++    state.remoteTranscriptionModel ||
++    (state.meetingCloudTranscriptionProvider === "custom"
++      ? state.meetingCloudTranscriptionModel
++      : "") ||
++    (state.cloudTranscriptionProvider === "custom" ? state.cloudTranscriptionModel : "") ||
++    "",
+ });
+ 
+ export interface ResolvedUploadTranscription {
+diff --git a/src/types/electron.ts b/src/types/electron.ts
+index eea1a3608..7fec561b6 100644
+--- a/src/types/electron.ts
++++ b/src/types/electron.ts
+@@ -4172,6 +4172,8 @@ declare global {
+           "accountId" | "workspaceId" | "authGeneration"
+         >;
+         provider?: string;
++        mode?: string;
++        baseUrl?: string;
+         model?: string;
+         sarvamMode?: SarvamMode;
+         language?: string;
+@@ -4183,6 +4185,8 @@ declare global {
+           "accountId" | "workspaceId" | "authGeneration"
+         >;
+         provider?: string;
++        mode?: string;
++        baseUrl?: string;
+         model?: string;
+         sarvamMode?: SarvamMode;
+         language?: string;
+diff --git a/test/helpers/meetingStreamingProviders.test.js b/test/helpers/meetingStreamingProviders.test.js
+index 668815b80..53bbd4925 100644
+--- a/test/helpers/meetingStreamingProviders.test.js
++++ b/test/helpers/meetingStreamingProviders.test.js
+@@ -18,7 +18,7 @@ test("every allowed realtime provider has a streaming client (no silent OpenAI f
+   const { STREAMING_CLIENT_BY_PROVIDER, ALLOWED_MEETING_PROVIDERS } = await load();
+ 
+   for (const provider of ALLOWED_MEETING_PROVIDERS) {
+-    if (provider === "local") continue;
++    if (provider === "local" || provider === "self-hosted") continue;
+     assert.equal(
+       typeof STREAMING_CLIENT_BY_PROVIDER[provider],
+       "function",
+@@ -27,11 +27,12 @@ test("every allowed realtime provider has a streaming client (no silent OpenAI f
+   }
+ });
+ 
+-test("allow-list accepts tinfoil-realtime and local", async () => {
++test("allow-list accepts tinfoil-realtime, local, and self-hosted", async () => {
+   const { ALLOWED_MEETING_PROVIDERS } = await load();
+ 
+   assert.equal(ALLOWED_MEETING_PROVIDERS.has("tinfoil-realtime"), true);
+   assert.equal(ALLOWED_MEETING_PROVIDERS.has("local"), true);
++  assert.equal(ALLOWED_MEETING_PROVIDERS.has("self-hosted"), true);
+ });
+ 
+ test("every provider note recording offers is one the main process accepts", async () => {
+diff --git a/test/helpers/meetingTranscriptionRouting.test.js b/test/helpers/meetingTranscriptionRouting.test.js
+index 789ef42b1..74ab054dd 100644
+--- a/test/helpers/meetingTranscriptionRouting.test.js
++++ b/test/helpers/meetingTranscriptionRouting.test.js
+@@ -93,16 +93,55 @@ test("BYOK OpenAI never downgrades to managed cloud when its key is unavailable"
+   );
+ });
+ 
+-test("self-hosted mode never follows a stale Tinfoil provider", async () => {
++test("self-hosted mode routes to configured self-hosted server and ignores stale BYOK provider", async () => {
+   const { resolveMeetingTranscriptionOptions } = await load();
+ 
++  assert.deepEqual(
++    resolveMeetingTranscriptionOptions({
++      ...baseOptions,
++      transcriptionMode: "self-hosted",
++      remoteTranscriptionUrl: "http://stt.example.test:4000/v1",
++      remoteTranscriptionModel: "rumble-2-flash",
++    }),
++    {
++      provider: "self-hosted",
++      mode: "self-hosted",
++      baseUrl: "http://stt.example.test:4000/v1",
++      model: "rumble-2-flash",
++      language: "en",
++    }
++  );
++
++  // Falls back to cloudTranscriptionBaseUrl and custom model when remote fields are empty,
++  // and never leaks a stale BYOK provider's model.
++  assert.deepEqual(
++    resolveMeetingTranscriptionOptions({
++      ...baseOptions,
++      transcriptionMode: "self-hosted",
++      selectedProvider: "openai",
++      selectedModel: "gpt-4o-mini-transcribe",
++      remoteTranscriptionUrl: "",
++      remoteTranscriptionModel: "",
++      cloudTranscriptionBaseUrl: "http://stt.example.test:4000/v1",
++    }),
++    {
++      provider: "self-hosted",
++      mode: "self-hosted",
++      baseUrl: "http://stt.example.test:4000/v1",
++      model: "",
++      language: "en",
++    }
++  );
++
+   assert.throws(
+     () =>
+       resolveMeetingTranscriptionOptions({
+         ...baseOptions,
+         transcriptionMode: "self-hosted",
++        remoteTranscriptionUrl: "",
++        cloudTranscriptionBaseUrl: "",
+       }),
+-    { message: "unsupportedSelfHosted" }
++    { message: "missingSelfHostedUrl" }
+   );
+ });
+ 
+diff --git a/test/helpers/selfHostedMeetingTranscription.test.js b/test/helpers/selfHostedMeetingTranscription.test.js
+new file mode 100644
+index 000000000..37d3a0018
+--- /dev/null
++++ b/test/helpers/selfHostedMeetingTranscription.test.js
+@@ -0,0 +1,231 @@
++const test = require("node:test");
++const assert = require("node:assert/strict");
++const http = require("node:http");
++const {
++  normalizeSelfHostedMeetingEndpoint,
++  resolveSelfHostedMeetingRequestHeaders,
++  transcribeSelfHostedMeetingChunk,
++} = require("../../src/helpers/selfHostedMeetingTranscription");
++const { defaultDevicePolicy } = require("../../src/helpers/managedDevicePolicy");
++const { productOperationAllowed, realtimeSelection } = require("../../src/helpers/productPolicy");
++
++test("normalizeSelfHostedMeetingEndpoint normalizes base and full transcription URLs", () => {
++  assert.equal(
++    normalizeSelfHostedMeetingEndpoint("http://stt.example.test:4000/v1"),
++    "http://stt.example.test:4000/v1/audio/transcriptions"
++  );
++  assert.equal(
++    normalizeSelfHostedMeetingEndpoint("http://stt.example.test:4000/v1/"),
++    "http://stt.example.test:4000/v1/audio/transcriptions"
++  );
++  assert.equal(
++    normalizeSelfHostedMeetingEndpoint("http://stt.example.test:4000/v1/audio/transcriptions"),
++    "http://stt.example.test:4000/v1/audio/transcriptions"
++  );
++  assert.equal(
++    normalizeSelfHostedMeetingEndpoint("http://127.0.0.1:8104"),
++    "http://127.0.0.1:8104/audio/transcriptions"
++  );
++  assert.equal(
++    normalizeSelfHostedMeetingEndpoint("https://stt.example.com/v1/models?api-version=1"),
++    "https://stt.example.com/v1/audio/transcriptions?api-version=1"
++  );
++
++  assert.throws(() => normalizeSelfHostedMeetingEndpoint(""), { code: "MISSING_SELF_HOSTED_URL" });
++  assert.throws(() => normalizeSelfHostedMeetingEndpoint("not-a-url"), {
++    code: "INVALID_SELF_HOSTED_URL",
++  });
++  assert.throws(() => normalizeSelfHostedMeetingEndpoint("ftp://stt.example.com/v1"), {
++    code: "INVALID_SELF_HOSTED_URL",
++  });
++});
++
++test("resolveSelfHostedMeetingRequestHeaders prefers meeting headers, falls back to dictation, and applies custom API key", () => {
++  const stored = JSON.stringify({
++    dictation: [{ name: "X-Dictation", value: "from-dictation" }],
++    meeting: [{ name: "X-Meeting", value: "from-meeting" }],
++    upload: [],
++  });
++
++  assert.deepEqual(
++    resolveSelfHostedMeetingRequestHeaders({
++      storedHeadersJson: stored,
++      customApiKey: "test-custom-key",
++    }),
++    {
++      headers: {
++        "x-meeting": "from-meeting",
++        authorization: "Bearer test-custom-key",
++      },
++      redirect: "error",
++    }
++  );
++
++  // Falls back to dictation headers when meeting headers are empty.
++  const dictationOnly = JSON.stringify({
++    dictation: [{ name: "X-Dictation", value: "from-dictation" }],
++    upload: [],
++  });
++  assert.deepEqual(
++    resolveSelfHostedMeetingRequestHeaders({
++      storedHeadersJson: dictationOnly,
++      customApiKey: "test-custom-key",
++    }),
++    {
++      headers: {
++        "x-dictation": "from-dictation",
++        authorization: "Bearer test-custom-key",
++      },
++      redirect: "error",
++    }
++  );
++
++  // Explicit Authorization header in meeting rows is preserved over fallback custom API key.
++  const explicitAuth = JSON.stringify({
++    meeting: [{ name: "Authorization", value: "Bearer meeting-override" }],
++  });
++  assert.deepEqual(
++    resolveSelfHostedMeetingRequestHeaders({
++      storedHeadersJson: explicitAuth,
++      customApiKey: "test-custom-key",
++    }),
++    {
++      headers: {
++        authorization: "Bearer meeting-override",
++      },
++      redirect: "error",
++    }
++  );
++
++  // Without custom headers, Bearer key alone keeps redirect follow.
++  assert.deepEqual(
++    resolveSelfHostedMeetingRequestHeaders({
++      storedHeadersJson: "",
++      customApiKey: "test-custom-key",
++    }),
++    {
++      headers: {
++        authorization: "Bearer test-custom-key",
++      },
++      redirect: "follow",
++    }
++  );
++});
++
++test("transcribeSelfHostedMeetingChunk posts multipart WAV with model, language, and auth", async (t) => {
++  let received = null;
++  const server = http.createServer((req, res) => {
++    const chunks = [];
++    req.on("data", (chunk) => chunks.push(chunk));
++    req.on("end", () => {
++      received = {
++        method: req.method,
++        url: req.url,
++        headers: req.headers,
++        body: Buffer.concat(chunks).toString("utf8"),
++      };
++      res.writeHead(200, { "Content-Type": "application/json" });
++      res.end(JSON.stringify({ text: "  Hello from Rumble-2-Flash  " }));
++    });
++  });
++  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
++  t.after(() => {
++    server.closeAllConnections();
++    server.close();
++  });
++
++  const baseUrl = `http://127.0.0.1:${server.address().port}/v1`;
++  const result = await transcribeSelfHostedMeetingChunk({
++    wavBuffer: Buffer.from("RIFF0000WAVEfmt "),
++    baseUrl,
++    model: "rumble-2-flash",
++    language: "en",
++    storedHeadersJson: JSON.stringify({
++      meeting: [{ name: "X-Workspace", value: "spark" }],
++    }),
++    customApiKey: "test-token",
++  });
++
++  assert.deepEqual(result, { success: true, text: "Hello from Rumble-2-Flash" });
++  assert.equal(received.method, "POST");
++  assert.equal(received.url, "/v1/audio/transcriptions");
++  assert.equal(received.headers.authorization, "Bearer test-token");
++  assert.equal(received.headers["x-workspace"], "spark");
++  assert.match(received.body, /name="model"[\r\n]+rumble-2-flash/);
++  assert.match(received.body, /name="language"[\r\n]+en/);
++  assert.match(received.body, /filename="chunk\.wav"/);
++
++  // "auto" language is omitted from multipart fields.
++  await transcribeSelfHostedMeetingChunk({
++    wavBuffer: Buffer.from("RIFF0000WAVEfmt "),
++    baseUrl,
++    model: "rumble-2-flash",
++    language: "auto",
++  });
++  assert.doesNotMatch(received.body, /name="language"/);
++});
++
++test("transcribeSelfHostedMeetingChunk surfaces HTTP errors and refuses redirects with custom headers", async (t) => {
++  const errServer = http.createServer((req, res) => {
++    req.resume();
++    if (req.url === "/v1/audio/transcriptions") {
++      res.writeHead(401, { "Content-Type": "application/json" });
++      res.end(JSON.stringify({ error: { message: "Invalid key" } }));
++      return;
++    }
++    res.writeHead(302, { Location: "http://127.0.0.1/elsewhere" });
++    res.end();
++  });
++  await new Promise((resolve) => errServer.listen(0, "127.0.0.1", resolve));
++  t.after(() => {
++    errServer.closeAllConnections();
++    errServer.close();
++  });
++
++  const port = errServer.address().port;
++  await assert.rejects(
++    () =>
++      transcribeSelfHostedMeetingChunk({
++        wavBuffer: Buffer.from("RIFF0000WAVEfmt "),
++        baseUrl: `http://127.0.0.1:${port}/v1`,
++        model: "rumble-2-flash",
++      }),
++    /HTTP 401.*Invalid key/
++  );
++
++  await assert.rejects(
++    () =>
++      transcribeSelfHostedMeetingChunk({
++        wavBuffer: Buffer.from("RIFF0000WAVEfmt "),
++        baseUrl: `http://127.0.0.1:${port}/redirect`,
++        model: "rumble-2-flash",
++        storedHeadersJson: JSON.stringify({ meeting: [{ name: "X-Secret", value: "1" }] }),
++      }),
++    { code: "SELF_HOSTED_REDIRECTED" }
++  );
++});
++
++test("productPolicy maps self-hosted meeting transcription to self-hosted mode", () => {
++  assert.deepEqual(realtimeSelection({ provider: "self-hosted", mode: "self-hosted" }), {
++    mode: "self-hosted",
++    provider: "self-hosted",
++  });
++
++  const policy = defaultDevicePolicy();
++  policy.transcription.allowedModes = ["self-hosted"];
++  const snapshot = { success: true, managed: true, policy };
++  assert.equal(
++    productOperationAllowed(snapshot, "1.12.3", "meeting-transcription", [
++      { provider: "self-hosted", mode: "self-hosted" },
++    ]),
++    true
++  );
++
++  policy.transcription.allowedModes = ["local"];
++  assert.equal(
++    productOperationAllowed(snapshot, "1.12.3", "meeting-transcription", [
++      { provider: "self-hosted", mode: "self-hosted" },
++    ]),
++    false
++  );
++});
+diff --git a/test/helpers/selfHostedSttHeaders.test.js b/test/helpers/selfHostedSttHeaders.test.js
+index 930af8b03..3f72c0d3a 100644
+--- a/test/helpers/selfHostedSttHeaders.test.js
++++ b/test/helpers/selfHostedSttHeaders.test.js
+@@ -16,16 +16,28 @@ const { createConnectionCheckCache } = require("../../src/helpers/connectionChec
+ const rows = [{ name: "X-API-Key", value: "local-test-key" }];
+ 
+ test("each server's headers survive storage; empty rows and garbage don't", () => {
+-  const headers = { dictation: rows, upload: [{ name: "X-Upload", value: "u" }] };
++  const headers = {
++    dictation: rows,
++    upload: [{ name: "X-Upload", value: "u" }],
++    meeting: [{ name: "X-Meeting", value: "m" }],
++  };
+   assert.deepEqual(parseSelfHostedSttHeaders(serializeSelfHostedSttHeaders(headers)), headers);
+   assert.deepEqual(
+     parseSelfHostedSttHeaders(
+-      serializeSelfHostedSttHeaders({ dictation: [...rows, { name: " ", value: "" }], upload: [] })
++      serializeSelfHostedSttHeaders({
++        dictation: [...rows, { name: " ", value: "" }],
++        upload: [],
++        meeting: [],
++      })
+     ),
+-    { dictation: rows, upload: [] }
++    { dictation: rows, upload: [], meeting: [] }
+   );
+   for (const stored of ["", null, "invalid", "[]", '{"dictation":[{"name":4,"value":"x"}]}']) {
+-    assert.deepEqual(parseSelfHostedSttHeaders(stored), { dictation: [], upload: [] });
++    assert.deepEqual(parseSelfHostedSttHeaders(stored), {
++      dictation: [],
++      upload: [],
++      meeting: [],
++    });
+   }
+ });
+ 
+-- 
+2.43.0.windows.1
+

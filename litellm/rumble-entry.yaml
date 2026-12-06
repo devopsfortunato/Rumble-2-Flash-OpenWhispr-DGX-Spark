@@ -1,0 +1,41 @@
+# LiteLLM gateway snippet for DGX Spark (add under `model_list:` in your litellm_config.yaml).
+# Exposes both Rumble-2-Flash STT and your companion local TensorFold LLM behind a single
+# OpenAI-compatible gateway (default http://<spark-ip>:4000/v1) for OpenWhispr and meeting_notes.py.
+#
+# Ensure `litellm_settings: { drop_params: true }` is enabled so client-specific parameters
+# (such as Whisper/OpenAI optional fields) are handled cleanly.
+
+model_list:
+  # Speech-to-Text (Reson8/Rumble-2-Flash on port 8104)
+  - model_name: rumble-2-flash
+    litellm_params:
+      model: openai/rumble-2-flash
+      api_base: http://127.0.0.1:8104/v1
+      api_key: none
+      timeout: 300
+    model_info:
+      mode: audio_transcription
+
+  # Companion local LLM for OpenWhispr Dictation/Chat/Note Formatting/Translation
+  # and meeting_notes.py summarization (e.g., Qwen4-35B-A3B-FP8 on TensorFold port 8888)
+  - model_name: qwen4-35b-a3b
+    litellm_params:
+      model: openai/qwen4-35b-a3b
+      api_base: http://127.0.0.1:8888/v1
+      api_key: none
+      timeout: 300
+    model_info:
+      mode: chat
+
+  # Optional non-thinking alias for fast note formatting, dictation cleanup, and meeting summaries
+  - model_name: qwen3.8-flash-next-nothink
+    litellm_params:
+      model: openai/qwen4-35b-a3b
+      api_base: http://127.0.0.1:8888/v1
+      api_key: none
+      timeout: 300
+      extra_body:
+        chat_template_kwargs:
+          enable_thinking: false
+    model_info:
+      mode: chat
