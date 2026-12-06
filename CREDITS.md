@@ -7,11 +7,14 @@ This repository is a self-contained serving recipe, OpenWhispr integration toolk
 - **[Reson8/Rumble-2-Flash](https://huggingface.co/Reson8/Rumble-2-Flash)** by Reson8: the 0.5B `Qwen3-ASR` multilingual speech-to-text model (45 languages, native `<digits>`, `<nofiller>`, and `<noverbatim>` control tokens). Apache-2.0.
 - **[Qwen3-ASR](https://huggingface.co/Qwen)** by the Qwen team: the underlying `Qwen3ASRForConditionalGeneration` architecture and processor support in Hugging Face `transformers`. Apache-2.0.
 
-## Client & Gateway
+## Client
 
 - **[OpenWhispr](https://github.com/OpenWhispr/openwhispr)** by the OpenWhispr contributors: the desktop voice dictation, live meeting note recording (with local AEC and speaker separation), local semantic search (MiniLM + Qdrant), and CLI bridge application.
-- **[LiteLLM](https://github.com/BerriAI/litellm)**: unified OpenAI-compatible gateway exposing both `rumble-2-flash` STT and local DGX Spark LLMs behind one endpoint.
-- **[Qwen4-35B-A3B-FP8 on DGX Spark (TensorFold)](https://github.com/devopsfortunato/Qwen4-35B-A3B-FP8-DGX-Spark-TensorFold)**: companion local LLM recipe designed to coexist on the same DGX Spark alongside Rumble-2-Flash.
+
+## Optional Integrations
+
+- **[LiteLLM](https://github.com/BerriAI/litellm)**: optional OpenAI-compatible gateway; an example entry for `rumble-2-flash` is in `litellm/rumble-entry.yaml`.
+- Any OpenAI-compatible local LLM server for note generation, such as [Ollama](https://ollama.com), [vLLM](https://github.com/vllm-project/vllm), [llama.cpp](https://github.com/ggml-org/llama.cpp) (`llama-server`), or [LM Studio](https://lmstudio.ai).
 
 ## Runtime & Container
 

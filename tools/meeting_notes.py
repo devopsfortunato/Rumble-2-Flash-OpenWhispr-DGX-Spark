@@ -9,17 +9,24 @@ Commands:
   python tools/meeting_notes.py export-openwhispr [DEST_DIR]             export OpenWhispr notes to Markdown / Obsidian folder
 
 Configuration (CLI flags override environment variables):
-  LITELLM_URL / --url             OpenAI-compatible base URL (default: http://127.0.0.1:4000/v1)
-  LITELLM_API_KEY / --api-key     Bearer token for LiteLLM or direct Rumble server (optional)
-  STT_MODEL / --stt-model         STT model ID (default: rumble-2-flash)
-  LLM_MODEL / --llm-model         Companion LLM model ID for notes (default: qwen3.8-flash-next-nothink)
-  OUT_DIR / --out-dir             Output folder for notes & transcripts (default: ~/Meetings)
+  Speech-to-text (direct Rumble-2-Flash server, no proxy needed):
+    STT_URL / RUMBLE_URL / --stt-url         Rumble base URL (default: http://127.0.0.1:8104/v1)
+    STT_API_KEY / RUMBLE_API_KEY / --stt-api-key   Bearer token, only if the server sets API_KEY (default: none)
+    STT_MODEL / --stt-model                  STT model ID (default: rumble-2-flash)
+  Optional notes summary (any OpenAI-compatible LLM: Ollama, vLLM, llama-server, LM Studio, TensorFold, LiteLLM, ...):
+    LLM_URL / --llm-url                      e.g. http://127.0.0.1:11434/v1 (Ollama)
+    LLM_MODEL / --llm-model                  model ID served at LLM_URL
+    LLM_API_KEY / --llm-api-key              Bearer token for the LLM server (default: none)
+  Without both an LLM URL and an LLM model, the summary step is skipped and only the transcript is saved.
+  OUT_DIR / --out-dir                        Output folder for notes & transcripts (default: ~/Meetings)
+  Backward compatible: LITELLM_URL / LITELLM_API_KEY are used for STT and LLM when STT_URL / LLM_URL are not set.
 
 Pipeline:
-  1. STT: Sends audio to Reson8/Rumble-2-Flash via LiteLLM or direct server (/v1/audio/transcriptions, verbose_json).
-  2. LLM Notes: Sends the timestamped transcript to your local Spark LLM (/v1/chat/completions) for structured Markdown notes.
+  1. STT: Sends audio to Reson8/Rumble-2-Flash (/v1/audio/transcriptions, verbose_json), directly or through any proxy.
+  2. LLM Notes (optional): Sends the timestamped transcript to your LLM (/v1/chat/completions) for structured notes.
   3. Storage & Sync: Writes notes.md, transcript.md, transcript.srt, transcript.json to OUT_DIR/<date>_<slug>/ and
-     pushes the note into OpenWhispr via its local CLI bridge (~/.openwhispr/cli-bridge.json) when running.
+     pushes the note (or the raw transcript when no summary was made) into OpenWhispr via its local CLI bridge
+     (~/.openwhispr/cli-bridge.json) when OpenWhispr is running.
 """
 from __future__ import annotations
 
@@ -33,26 +40,47 @@ import signal
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 import uuid
 import wave
 from dataclasses import dataclass
 from pathlib import Path
 
-DEFAULT_URL = (
-    os.environ.get("LITELLM_URL")
-    or os.environ.get("OPENAI_BASE_URL")
-    or "http://127.0.0.1:4000/v1"
-).rstrip("/")
-DEFAULT_API_KEY = (
-    os.environ.get("LITELLM_API_KEY")
-    or os.environ.get("LITELLM_KEY")
-    or os.environ.get("API_KEY")
-    or os.environ.get("OPENAI_API_KEY")
-    or ""
+
+
+def env_first(*names: str) -> str:
+    """First non-empty environment variable among names, else an empty string."""
+    for name in names:
+        value = (os.environ.get(name) or "").strip()
+        if value:
+            return value
+    return ""
+
+
+def normalize_base_url(url: str) -> str:
+    """Return an OpenAI-style base URL: no trailing slash, no endpoint suffix, /v1 added to a bare host:port."""
+    url = (url or "").strip().rstrip("/")
+    for suffix in ("/audio/transcriptions", "/chat/completions"):
+        if url.endswith(suffix):
+            url = url[: -len(suffix)].rstrip("/")
+    if url and "//" in url and "/" not in url.split("//", 1)[1]:
+        url += "/v1"
+    return url
+
+
+# STT: direct Rumble-2-Flash first; LITELLM_* only as a backward-compatible fallback.
+DEFAULT_STT_URL = normalize_base_url(
+    env_first("STT_URL", "RUMBLE_URL", "LITELLM_URL") or "http://127.0.0.1:8104/v1"
 )
+DEFAULT_STT_API_KEY = env_first("STT_API_KEY", "RUMBLE_API_KEY", "LITELLM_API_KEY", "LITELLM_KEY", "API_KEY")
 DEFAULT_STT_MODEL = os.environ.get("STT_MODEL", "rumble-2-flash")
-DEFAULT_LLM_MODEL = os.environ.get("LLM_MODEL", "qwen3.8-flash-next-nothink")
+# Optional LLM for the notes summary; no default model or URL, so nothing is sent anywhere unless configured.
+DEFAULT_LLM_URL = normalize_base_url(env_first("LLM_URL", "LITELLM_URL"))
+DEFAULT_LLM_API_KEY = env_first("LLM_API_KEY") or (
+    "" if env_first("LLM_URL") else env_first("LITELLM_API_KEY", "LITELLM_KEY")
+)
+DEFAULT_LLM_MODEL = os.environ.get("LLM_MODEL", "").strip()
 DEFAULT_OUT_DIR = Path(os.environ.get("OUT_DIR", str(Path.home() / "Meetings")))
 STATE_DIR = Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local" / "state"))) / "rumble-meetings"
 STATE_FILE = STATE_DIR / "recording.json"
@@ -76,14 +104,37 @@ RULES:
 
 @dataclass
 class ClientConfig:
-    base_url: str
-    api_key: str
+    stt_url: str
+    stt_api_key: str
     stt_model: str
-    llm_model: str
+    llm_url: str = ""
+    llm_api_key: str = ""
+    llm_model: str = ""
     skip_summary: bool = False
 
-    def auth_headers(self) -> dict[str, str]:
-        return {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
+    @staticmethod
+    def _bearer(key: str) -> dict[str, str]:
+        # No key, no Authorization header: a direct, auth-free Rumble server must not receive "Bearer ".
+        return {"Authorization": f"Bearer {key}"} if key else {}
+
+    def stt_auth_headers(self) -> dict[str, str]:
+        return self._bearer(self.stt_api_key)
+
+    def llm_auth_headers(self) -> dict[str, str]:
+        return self._bearer(self.llm_api_key)
+
+    @property
+    def summary_enabled(self) -> bool:
+        return not self.skip_summary and bool(self.llm_url and self.llm_model)
+
+    def summary_skip_reason(self) -> str:
+        if self.skip_summary:
+            return "--no-summary"
+        if not self.llm_url and not self.llm_model:
+            return "no LLM configured (set LLM_URL and LLM_MODEL)"
+        if not self.llm_url:
+            return "LLM_URL is not set"
+        return "LLM_MODEL is not set"
 
 
 def say(msg: str) -> None:
@@ -262,15 +313,22 @@ def transcribe_audio(cfg: ClientConfig, audio_path: Path, language: str = "") ->
     if language and language.lower() != "auto":
         fields["language"] = language
     body, ctype = multipart_body(fields, audio_path)
-    headers = {"Content-Type": ctype, **cfg.auth_headers()}
+    headers = {"Content-Type": ctype, **cfg.stt_auth_headers()}
     req = urllib.request.Request(
-        f"{cfg.base_url}/audio/transcriptions",
+        f"{cfg.stt_url}/audio/transcriptions",
         data=body,
         method="POST",
         headers=headers,
     )
-    with urllib.request.urlopen(req, timeout=600) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+    try:
+        with urllib.request.urlopen(req, timeout=600) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")[:300]
+        hint = " (the server needs an API key: --stt-api-key / RUMBLE_API_KEY)" if exc.code in (401, 403) else ""
+        sys.exit(f"STT request to {cfg.stt_url} failed: HTTP {exc.code}{hint} {detail}")
+    except urllib.error.URLError as exc:
+        sys.exit(f"cannot reach the Rumble-2-Flash server at {cfg.stt_url}: {exc.reason} (set --stt-url / STT_URL)")
 
 
 def summarize_transcript(cfg: ClientConfig, title: str, transcript_md: str) -> str:
@@ -283,9 +341,9 @@ def summarize_transcript(cfg: ClientConfig, title: str, transcript_md: str) -> s
             {"role": "user", "content": f"Meeting Title: {title}\n\nTranscript:\n{transcript_md}"},
         ],
     }
-    headers = {"Content-Type": "application/json", **cfg.auth_headers()}
+    headers = {"Content-Type": "application/json", **cfg.llm_auth_headers()}
     req = urllib.request.Request(
-        f"{cfg.base_url}/chat/completions",
+        f"{cfg.llm_url}/chat/completions",
         data=json.dumps(payload).encode("utf-8"),
         method="POST",
         headers=headers,
@@ -336,7 +394,7 @@ def process_audio(
     if not audio_path.is_file():
         sys.exit(f"audio file not found: {audio_path}")
     t0 = time.perf_counter()
-    say(f"transcribing '{audio_path.name}' ({audio_path.stat().st_size / 1e6:.2f} MB) with {cfg.stt_model} via {cfg.base_url}...")
+    say(f"transcribing '{audio_path.name}' ({audio_path.stat().st_size / 1e6:.2f} MB) with {cfg.stt_model} via {cfg.stt_url}...")
     stt = transcribe_audio(cfg, audio_path, language)
     t_stt = time.perf_counter() - t0
 
@@ -356,14 +414,25 @@ def process_audio(
     else:
         transcript_formatted = full_text
 
-    if cfg.skip_summary:
-        summary_md = "_Summary skipped (`--no-summary`)._"
-    else:
-        say(f"generating structured meeting notes with {cfg.llm_model}...")
+    summary_md = ""
+    llm_used = ""
+    if cfg.summary_enabled:
+        say(f"generating structured meeting notes with {cfg.llm_model} via {cfg.llm_url}...")
         t1 = time.perf_counter()
-        summary_md = summarize_transcript(cfg, title, transcript_formatted)
-        t_llm = time.perf_counter() - t1
-        say(f"generated meeting notes in {t_llm:.2f}s")
+        try:
+            summary_md = summarize_transcript(cfg, title, transcript_formatted)
+        except Exception as exc:  # any LLM failure must not lose the transcript
+            say(f"warning: summary failed ({exc}); saving the transcript only")
+        else:
+            if summary_md:
+                llm_used = cfg.llm_model
+                say(f"generated meeting notes in {time.perf_counter() - t1:.2f}s")
+            else:
+                say("warning: the LLM returned an empty summary; saving the transcript only")
+    else:
+        say(f"summary skipped: {cfg.summary_skip_reason()}; saving the transcript only")
+    if not summary_md:
+        summary_md = "_No summary generated; the full transcript follows._"
 
     stamp = time.strftime("%Y-%m-%d_%H%M%S")
     date_iso = time.strftime("%Y-%m-%d %H:%M:%S")
@@ -377,8 +446,8 @@ def process_audio(
         f"duration_seconds: {round(duration, 1)}\n"
         f'language: "{det_lang}"\n'
         f'stt_model: "{cfg.stt_model}"\n'
-        f'llm_model: "{cfg.llm_model}"\n'
-        f"tags:\n  - meeting\n  - rumble-2-flash\n"
+        + (f'llm_model: "{llm_used}"\n' if llm_used else "")
+        + f"tags:\n  - meeting\n  - rumble-2-flash\n"
         f"---\n\n"
         f"# {title}\n\n"
         f"{summary_md}\n\n"
@@ -486,10 +555,21 @@ def cmd_record(a: argparse.Namespace, cfg: ClientConfig) -> None:
 
 
 def add_common_api_args(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--url", default=DEFAULT_URL, help=f"OpenAI-compatible /v1 base URL (default: {DEFAULT_URL})")
-    parser.add_argument("--api-key", default=DEFAULT_API_KEY, help="Bearer token (or set LITELLM_API_KEY / API_KEY)")
+    parser.add_argument(
+        "--stt-url", "--url", dest="stt_url", default=DEFAULT_STT_URL,
+        help=f"Rumble-2-Flash /v1 base URL (env: STT_URL / RUMBLE_URL; default: {DEFAULT_STT_URL}; --url is an alias)",
+    )
+    parser.add_argument(
+        "--stt-api-key", "--api-key", dest="stt_api_key", default=DEFAULT_STT_API_KEY,
+        help="Bearer token for the STT server, only if it requires one (env: STT_API_KEY / RUMBLE_API_KEY; --api-key is an alias)",
+    )
     parser.add_argument("--stt-model", default=DEFAULT_STT_MODEL, help=f"STT model ID (default: {DEFAULT_STT_MODEL})")
-    parser.add_argument("--llm-model", default=DEFAULT_LLM_MODEL, help=f"LLM model ID (default: {DEFAULT_LLM_MODEL})")
+    parser.add_argument(
+        "--llm-url", default=DEFAULT_LLM_URL,
+        help="Optional OpenAI-compatible LLM /v1 base URL for the notes summary, e.g. http://127.0.0.1:11434/v1 (env: LLM_URL)",
+    )
+    parser.add_argument("--llm-api-key", default=DEFAULT_LLM_API_KEY, help="Optional Bearer token for the LLM server (env: LLM_API_KEY)")
+    parser.add_argument("--llm-model", default=DEFAULT_LLM_MODEL, help="LLM model ID for the notes summary (env: LLM_MODEL)")
     parser.add_argument("--no-summary", action="store_true", help="Skip LLM note summarization and write transcript only")
 
 
@@ -535,9 +615,11 @@ def main() -> None:
         return
 
     cfg = ClientConfig(
-        base_url=a.url.rstrip("/"),
-        api_key=a.api_key,
+        stt_url=normalize_base_url(a.stt_url),
+        stt_api_key=a.stt_api_key,
         stt_model=a.stt_model,
+        llm_url=normalize_base_url(a.llm_url),
+        llm_api_key=a.llm_api_key,
         llm_model=a.llm_model,
         skip_summary=a.no_summary,
     )

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""End-to-end smoke verifier for Reson8/Rumble-2-Flash on DGX Spark (direct :8104 or via LiteLLM :4000).
+"""End-to-end smoke verifier for Reson8/Rumble-2-Flash (direct :8104 primary; optional LiteLLM/proxy testing).
 
 Checks:
   1. GET  /health                  (direct server health, model info & GPU MiB; skipped with --skip-health / --litellm)
@@ -8,9 +8,10 @@ Checks:
   4. POST /v1/chat/completions     (multimodal base64 audio_url data URL + chat_template_kwargs; skipped with --litellm)
 
 Usage:
-  python3 tools/verify_rumble.py
-  python3 tools/verify_rumble.py --url http://<spark-ip>:8104
-  python3 tools/verify_rumble.py --url http://<spark-ip>:4000/v1 --api-key "$LITELLM_API_KEY" --litellm
+  python3 tools/verify_rumble.py                                   # http://127.0.0.1:8104 (env: RUMBLE_URL)
+  python3 tools/verify_rumble.py --url http://<server-ip>:8104     # direct, no auth unless the server sets API_KEY
+  python3 tools/verify_rumble.py --url http://<server-ip>:8104 --api-key "$RUMBLE_API_KEY"
+  python3 tools/verify_rumble.py --url http://<proxy-host>:4000/v1 --api-key "$LITELLM_API_KEY" --litellm   # optional proxy test
   python3 tools/verify_rumble.py --wav sample.wav
 """
 from __future__ import annotations
@@ -89,19 +90,19 @@ def request_json(
 
 def main() -> int:
     default_key = (
-        os.environ.get("API_KEY")
+        os.environ.get("RUMBLE_API_KEY")
+        or os.environ.get("API_KEY")
         or os.environ.get("LITELLM_API_KEY")
-        or os.environ.get("OPENAI_API_KEY")
         or ""
     )
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--url", default=os.environ.get("RUMBLE_URL", "http://127.0.0.1:8104"), help="Server or LiteLLM base URL")
-    ap.add_argument("--api-key", default=default_key, help="Optional Bearer token (or set API_KEY / LITELLM_API_KEY)")
+    ap.add_argument("--url", default=os.environ.get("RUMBLE_URL", "http://127.0.0.1:8104"), help="Rumble server base URL, with or without /v1 (env: RUMBLE_URL; default: http://127.0.0.1:8104)")
+    ap.add_argument("--api-key", default=default_key, help="Optional Bearer token, only if the server sets API_KEY (env: RUMBLE_API_KEY / API_KEY / LITELLM_API_KEY)")
     ap.add_argument("--model", default=os.environ.get("SERVED_NAME", "rumble-2-flash"), help="Model ID to test")
     ap.add_argument("--wav", default="", help="Optional path to a real WAV/audio file (default: synthetic 0.8s 16kHz WAV)")
     ap.add_argument("--skip-health", action="store_true", help="Skip GET /health (useful behind gateways)")
     ap.add_argument("--skip-chat", action="store_true", help="Skip POST /v1/chat/completions multimodal audio_url test")
-    ap.add_argument("--litellm", action="store_true", help="Gateway preset: implies --skip-health and --skip-chat")
+    ap.add_argument("--litellm", action="store_true", help="Optional proxy/gateway preset (LiteLLM etc.): implies --skip-health and --skip-chat")
     ap.add_argument("--timeout", type=float, default=60.0, help="HTTP timeout in seconds")
     args = ap.parse_args()
 

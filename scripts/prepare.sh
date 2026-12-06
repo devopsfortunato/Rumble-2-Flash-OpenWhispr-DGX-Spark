@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Prepare the DGX Spark to serve Reson8/Rumble-2-Flash (0.5B Qwen3-ASR):
+# Prepare a DGX Spark or any NVIDIA CUDA GPU Linux machine (>= 2 GiB VRAM) to serve Reson8/Rumble-2-Flash (0.5B Qwen3-ASR):
 #   1. preflight: memory, Docker, NVIDIA driver, disk space
-#   2. build the image ($IMAGE) from $BASE_IMAGE (nvcr.io/nvidia/pytorch:26.07-py3) with ffmpeg, libsndfile1, FastAPI & Uvicorn,
-#      verifying NVIDIA's PyTorch build and native Qwen3ASRForConditionalGeneration support
+#   2. build the image ($IMAGE) from $BASE_IMAGE (default nvcr.io/nvidia/pytorch:26.07-py3, aarch64 and x86_64; any CUDA
+#      PyTorch image works) with ffmpeg, libsndfile1, FastAPI & Uvicorn, verifying the CUDA PyTorch build and native
+#      Qwen3ASRForConditionalGeneration support
 #   3. download the checkpoint into $HF_CACHE/hub (resumable; skips blobs already there)
 #   4. verify the checkpoint (config.json model_type == qwen3_asr, model.safetensors)
 # ./start.sh runs this by itself when needed. Safe to re-run: every step skips work that is already done.
@@ -61,13 +62,13 @@ RUN apt-get update \\
 
 RUN pip install "transformers>=5.21.0" fastapi "uvicorn[standard]" python-multipart soundfile librosa
 
-# Fail the build if pip replaced NVIDIA's torch or if Qwen3ASRForConditionalGeneration is missing.
-RUN python -c "import torch, transformers; from transformers import AutoProcessor, AutoModelForMultimodalLM, Qwen3ASRForConditionalGeneration; assert 'nv' in torch.__version__, torch.__version__; print('torch', torch.__version__, 'transformers', transformers.__version__)" \\
+# Fail the build if pip replaced the CUDA torch build or if Qwen3ASRForConditionalGeneration is missing.
+RUN python -c "import torch, transformers; from transformers import AutoProcessor, AutoModelForMultimodalLM, Qwen3ASRForConditionalGeneration; assert torch.version.cuda, 'PyTorch lost CUDA support: ' + torch.__version__; print('torch', torch.__version__, 'cuda', torch.version.cuda, 'transformers', transformers.__version__)" \\
  && pip freeze | grep -i -E '^(torch|transformers|huggingface[-_]hub|numpy|fastapi|uvicorn|soundfile|librosa)==' > /requirements.lock
 
 COPY app/ /app/
 WORKDIR /app
-LABEL rumble.recipe="rumble-2-flash-spark" rumble.app_hash="${APP_HASH}"
+LABEL rumble.recipe="rumble-2-flash" rumble.app_hash="${APP_HASH}"
 EXPOSE 8104
 CMD ["python", "-m", "uvicorn", "server:app", "--host", "0.0.0.0", "--port", "8104", "--log-level", "info"]
 DOCKERFILE

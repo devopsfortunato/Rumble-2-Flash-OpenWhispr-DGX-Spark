@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Serve Reson8/Rumble-2-Flash (0.5B Qwen3-ASR, 45 languages) on one DGX Spark:
+# Serve Reson8/Rumble-2-Flash (0.5B Qwen3-ASR, 45 languages) on a DGX Spark or any NVIDIA CUDA GPU Linux machine:
 # runs scripts/prepare.sh when the image or the checkpoint is not ready, launches the FastAPI/Uvicorn server on
 # port 8104 (default), waits until the OpenAI API answers, then runs a smoke test. Stop it with ./stop.sh.
 #
 # Usage: ./start.sh [restart|help]
 #   ./start.sh                                     # bf16, batch_size 16, 30s silence-aware chunking, filler/repeat cleanup on
 #   ./start.sh restart                             # stop, then start again
-#   PORT=8101 HOST=0.0.0.0 ./start.sh              # serve on all interfaces / custom port
+#   PORT=8101 HOST=127.0.0.1 ./start.sh            # custom port / bind to this machine only (default HOST=0.0.0.0)
 #   DEFAULT_LANGUAGE=Italian ./start.sh restart    # force a default language instead of auto-detect
 #   DEFAULT_FILLER=1 DEFAULT_VERBATIM=1 ./start.sh # keep fillers ("um/uh") and verbatim repeats by default
 #   FOREGROUND=1 ./start.sh                        # stay attached to container logs
@@ -58,7 +58,7 @@ B=$'\033[1m'; M=$'\033[1;35m'; G=$'\033[1;32m'; D=$'\033[2m'; R=$'\033[0m'
 source ./scripts/banner.sh
 echo
 banner
-printf '\n%s  Rumble-2-Flash DGX Spark Start Script%s\n' "$M" "$R"
+printf '\n%s  Rumble-2-Flash Start Script%s\n' "$M" "$R"
 printf '%s  %s · %s · batch %s · %ss chunks · lang %s · digits %s · filler %s · verbatim %s · port %s%s\n\n' \
   "$D" "$MODEL_ID" "$DTYPE" "$BATCH_SIZE" "$CHUNK_SECONDS" "${DEFAULT_LANGUAGE:-auto}" \
   "$DEFAULT_DIGITS" "$DEFAULT_FILLER" "$DEFAULT_VERBATIM" "$PORT" "$R"
@@ -229,9 +229,9 @@ IP=$(hostname -I 2>/dev/null | awk '{print $1}')
 [[ "$HOST" == 0.0.0.0 || "$HOST" == "::" ]] || IP="$HOST"
 printf '\n%s  ✔ %s is now LIVE! on port %s%s\n\n' "$G" "$SERVED" "$PORT" "$R"
 cat <<EOF
-    API      http://${IP:-<spark-address>}:$PORT/v1   (model: $SERVED)
-    Audio    http://${IP:-<spark-address>}:$PORT/v1/audio/transcriptions
-    Chat     http://${IP:-<spark-address>}:$PORT/v1/chat/completions
+    API      http://${IP:-<server-ip>}:$PORT/v1   (model: $SERVED)
+    Audio    http://${IP:-<server-ip>}:$PORT/v1/audio/transcriptions
+    Chat     http://${IP:-<server-ip>}:$PORT/v1/chat/completions
     Loaded   in ${LOADED_S}s · ${GPU_MIB} MiB on GPU · ${avail_gb} GiB was free
     Model    $MODEL_ID @ ${rev:0:8} ($DTYPE, 45 languages)
     Controls lang=${DEFAULT_LANGUAGE:-auto} · digits=$DEFAULT_DIGITS · filler=$DEFAULT_FILLER · verbatim=$DEFAULT_VERBATIM · batch=$BATCH_SIZE · chunk=${CHUNK_SECONDS}s

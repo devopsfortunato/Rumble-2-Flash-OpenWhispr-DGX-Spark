@@ -28,7 +28,9 @@ WEIGHTS_GIB="${WEIGHTS_GIB:-1}"
 
 # Serving & endpoint defaults.
 SERVED_NAME="${SERVED_NAME:-rumble-2-flash}"
-HOST="${HOST:-127.0.0.1}"
+# HOST=0.0.0.0 lets OpenWhispr on your LAN/Tailscale reach http://<server-ip>:PORT/v1 directly. Set HOST=127.0.0.1
+# when the server sits behind a local reverse proxy or LiteLLM. start.sh and stop.sh probe 127.0.0.1 either way.
+HOST="${HOST:-0.0.0.0}"
 PORT="${PORT:-8104}"
 API_KEY="${API_KEY:-}"
 MAX_UPLOAD_MB="${MAX_UPLOAD_MB:-500}"
@@ -51,23 +53,25 @@ DEFAULT_FILLER="${DEFAULT_FILLER:-0}"
 DEFAULT_VERBATIM="${DEFAULT_VERBATIM:-0}"
 
 # Container & base image settings.
-# nvcr.io/nvidia/pytorch:26.07-py3 on the DGX Spark ships with PyTorch 2.13+nv and transformers>=5.21.0
-# (native Qwen3ASRForConditionalGeneration support), and coexists with TensorFold in <1.1 GiB GPU memory.
+# nvcr.io/nvidia/pytorch:26.07-py3 is a multi-arch (aarch64 DGX Spark, x86_64) CUDA PyTorch image; the build installs
+# transformers>=5.21.0 for native Qwen3ASRForConditionalGeneration support. Rumble-2-Flash needs ~1 GiB of GPU memory,
+# so any NVIDIA CUDA GPU with >= 2 GiB VRAM works. Override BASE_IMAGE with any CUDA PyTorch image
+# (for example pytorch/pytorch:*-cuda*-cudnn*-runtime) if you prefer.
 BASE_IMAGE="${BASE_IMAGE:-nvcr.io/nvidia/pytorch:26.07-py3}"
-IMAGE="${IMAGE:-rumble-2-flash-spark:v1}"
+IMAGE="${IMAGE:-rumble-2-flash:v1}"
 CONTAINER_NAME="${CONTAINER_NAME:-rumble-2-flash}"
 MEM_LIMIT="${MEM_LIMIT:-6g}"
 
 # Memory & disk guards.
-# Unlike NeMo Parakeet (~4.7 GiB GPU / ~8.1 GiB host cgroup peak), Rumble-2-Flash takes ~0.95 GiB on the GPU,
-# so it can start and run alongside TensorFold without stopping TensorFold first.
+# Rumble-2-Flash takes ~0.95 GiB on the GPU, so it can run alongside other GPU workloads (an LLM server, for example).
 MEM_NEED_GIB="${MEM_NEED_GIB:-3}"
 MEM_FLOOR_GIB="${MEM_FLOOR_GIB:-2}"
 MIN_FREE_GB="${MIN_FREE_GB:-5}"
 IMAGE_FREE_GB="${IMAGE_FREE_GB:-10}"
 
 # Cache & state directories.
-# Default to ~/.cache/speech-spark/hf on the Spark if it exists so it shares the speech-spark cache.
+# Default to the standard Hugging Face cache (~/.cache/huggingface). An existing ~/.cache/speech-spark/hf is reused
+# silently so hosts that already downloaded the checkpoint there do not download it twice.
 if [[ -z "${HF_CACHE:-}" && -z "${HF_HOME:-}" && -d "$HOME/.cache/speech-spark/hf" ]]; then
   HF_CACHE="$HOME/.cache/speech-spark/hf"
 else

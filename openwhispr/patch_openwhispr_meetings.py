@@ -12,7 +12,14 @@ ASAR header SHA-256 inside OpenWhispr.exe.
 
 Never embeds real API keys or private IPs. Provide endpoint settings via CLI flags
 (--url, --model, --api-key) or environment variables (RUMBLE_STT_URL,
-RUMBLE_STT_MODEL, RUMBLE_API_KEY).
+RUMBLE_STT_MODEL, RUMBLE_API_KEY). The API key is optional: without it the patched
+fetch() sends no Authorization header, so a direct Rumble-2-Flash server without
+API_KEY works with zero auth.
+
+Examples (run against your Rumble-2-Flash server on a DGX Spark or any NVIDIA CUDA GPU host):
+  python openwhispr/patch_openwhispr_meetings.py --url http://<server-ip>:8104/v1
+  python openwhispr/patch_openwhispr_meetings.py --url http://<server-ip>:8104/v1 --api-key "$RUMBLE_API_KEY"
+  python openwhispr/patch_openwhispr_meetings.py --verify
 """
 
 from __future__ import annotations
@@ -498,8 +505,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--url",
-        default=os.environ.get("RUMBLE_STT_URL", ""),
-        help="Self-hosted STT base or transcriptions URL (env: RUMBLE_STT_URL). Example: http://<spark-ip>:4000/v1",
+        default=os.environ.get("RUMBLE_STT_URL") or os.environ.get("RUMBLE_URL") or "",
+        help=(
+            "Self-hosted STT base or transcriptions URL (env: RUMBLE_STT_URL). Point it straight at your "
+            "Rumble-2-Flash server, e.g. http://<server-ip>:8104/v1 (DGX Spark or any NVIDIA CUDA GPU host); "
+            "a LiteLLM/proxy URL also works."
+        ),
     )
     parser.add_argument(
         "--model",
@@ -509,7 +520,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--api-key",
         default=os.environ.get("RUMBLE_API_KEY", ""),
-        help="Optional Bearer API key (env: RUMBLE_API_KEY). Never printed to stdout.",
+        help=(
+            "Optional Bearer API key (env: RUMBLE_API_KEY); omit it for a direct Rumble server without API_KEY, "
+            "in which case no Authorization header is sent. Needed only if the server sets API_KEY or you use "
+            "LiteLLM. Never printed to stdout."
+        ),
     )
     parser.add_argument(
         "--backup-dir",

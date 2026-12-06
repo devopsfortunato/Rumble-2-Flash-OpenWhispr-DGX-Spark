@@ -1,5 +1,5 @@
 {
-  "_comment": "Reference local-only OpenWhispr configuration wired to DGX Spark via LiteLLM (zero cloud calls). Replace <spark-ip> and YOUR_LITELLM_KEY via the OpenWhispr Settings UI; API keys are stored encrypted under AppData/Roaming/open-whispr/secure-keys/.",
+  "_comment": "Reference local-only OpenWhispr configuration for a self-hosted Rumble-2-Flash server (zero cloud calls). Replace <server-ip> with your server address. Enter any API key through the OpenWhispr Settings UI only (keys are stored encrypted on disk); leave it empty when the server runs without API_KEY.",
   "account": {
     "isSignedIn": false,
     "skipAuth": true,
@@ -13,18 +13,17 @@
     "microphoneSelectionMode": "system",
     "customDictionary": [
       "OpenWhispr",
-      "Rumble-2-Flash",
-      "DGX Spark"
+      "Rumble-2-Flash"
     ]
   },
   "transcription": {
     "transcriptionMode": "self-hosted",
     "useLocalWhisper": false,
     "cloudTranscriptionProvider": "custom",
-    "cloudTranscriptionBaseUrl": "http://<spark-ip>:4000/v1",
+    "cloudTranscriptionBaseUrl": "http://<server-ip>:8104/v1",
     "cloudTranscriptionModel": "rumble-2-flash",
     "remoteTranscriptionModel": "rumble-2-flash",
-    "apiKeyPlaceholder": "YOUR_LITELLM_KEY"
+    "apiKeyPlaceholder": "OPTIONAL_RUMBLE_API_KEY"
   },
   "meetings": {
     "meetingTranscriptionMode": "self-hosted",
@@ -33,7 +32,7 @@
     "meetingFollowsTranscription": false,
     "meetingFollowsReasoning": false,
     "liveSpeakerSeparation": true,
-    "notes": "Requires either the source-built OpenWhispr (patches/openwhispr/) or the binary patcher (openwhispr/patch_openwhispr_meetings.py) so live Note Recording unlocks self-hosted STT."
+    "notes": "Standard OpenWhispr blocks self-hosted STT for live Note Recording (unsupportedSelfHosted). Use the source-built OpenWhispr (patches/openwhispr/, Option A) or the binary patcher (openwhispr/patch_openwhispr_meetings.py, Option B) to unlock it. Dictation and Uploads work in standard OpenWhispr."
   },
   "uploads": {
     "uploadTranscriptionMode": "self-hosted",
@@ -42,10 +41,10 @@
     "uploadDiarizationEnabled": false
   },
   "agents": {
-    "baseUrl": "http://<spark-ip>:4000/v1",
-    "model": "qwen3.8-flash-next-nothink",
-    "alternateModel": "qwen4-35b-a3b",
-    "apiKeyPlaceholder": "YOUR_LITELLM_KEY",
+    "_comment": "Optional and model-agnostic. Either use OpenWhispr's built-in on-device llama.cpp (set each mode below to local and skip baseUrl/model), or point at any OpenAI-compatible server: Ollama http://<llm-host>:11434/v1, vLLM, llama-server, TensorFold, LM Studio.",
+    "baseUrl": "http://<llm-host>:<port>/v1",
+    "model": "<your-llm-model-id>",
+    "apiKeyPlaceholder": "OPTIONAL_LLM_API_KEY",
     "useDictationAgent": true,
     "voiceAgentScreenContext": true,
     "dictationAgentMode": "self-hosted",

@@ -1,41 +1,31 @@
-# LiteLLM gateway snippet for DGX Spark (add under `model_list:` in your litellm_config.yaml).
-# Exposes both Rumble-2-Flash STT and your companion local TensorFold LLM behind a single
-# OpenAI-compatible gateway (default http://<spark-ip>:4000/v1) for OpenWhispr and meeting_notes.py.
+# OPTIONAL: LiteLLM gateway snippet. Rumble-2-Flash does not need a gateway;
+# OpenWhispr can connect directly to http://<server-ip>:8104/v1.
 #
-# Ensure `litellm_settings: { drop_params: true }` is enabled so client-specific parameters
-# (such as Whisper/OpenAI optional fields) are handled cleanly.
+# Add the entry below under `model_list:` in your own litellm_config.yaml if you
+# want to expose Rumble-2-Flash behind an existing LiteLLM proxy
+# (default http://<litellm-host>:4000/v1).
+#
+# Also enable `litellm_settings: { drop_params: true }` so Whisper/OpenAI optional
+# fields are handled cleanly.
 
 model_list:
-  # Speech-to-Text (Reson8/Rumble-2-Flash on port 8104)
+  # Speech-to-Text (Reson8/Rumble-2-Flash). Adjust api_base to where the server runs.
   - model_name: rumble-2-flash
     litellm_params:
       model: openai/rumble-2-flash
       api_base: http://127.0.0.1:8104/v1
-      api_key: none
+      api_key: none  # set to your API_KEY if the Rumble server requires one
       timeout: 300
     model_info:
       mode: audio_transcription
 
-  # Companion local LLM for OpenWhispr Dictation/Chat/Note Formatting/Translation
-  # and meeting_notes.py summarization (e.g., Qwen4-35B-A3B-FP8 on TensorFold port 8888)
-  - model_name: qwen4-35b-a3b
-    litellm_params:
-      model: openai/qwen4-35b-a3b
-      api_base: http://127.0.0.1:8888/v1
-      api_key: none
-      timeout: 300
-    model_info:
-      mode: chat
-
-  # Optional non-thinking alias for fast note formatting, dictation cleanup, and meeting summaries
-  - model_name: qwen3.8-flash-next-nothink
-    litellm_params:
-      model: openai/qwen4-35b-a3b
-      api_base: http://127.0.0.1:8888/v1
-      api_key: none
-      timeout: 300
-      extra_body:
-        chat_template_kwargs:
-          enable_thinking: false
-    model_info:
-      mode: chat
+  # Optional: any local OpenAI-compatible LLM (Ollama, vLLM, llama-server,
+  # TensorFold, LM Studio) for note formatting, agents and translation.
+  # - model_name: local-llm
+  #   litellm_params:
+  #     model: openai/<your-model-id>
+  #     api_base: http://<llm-host>:<port>/v1
+  #     api_key: none
+  #     timeout: 300
+  #   model_info:
+  #     mode: chat
