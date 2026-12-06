@@ -1,0 +1,361 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to validate and publish (e.g. v1.0.0 or v1.1.0-rc.1)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  GITLEAKS_VERSION: "8.30.1"
+  GITLEAKS_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+
+jobs:
+  gate:
+    name: Pre-Release Verification Gate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+    steps:
+      - name: Resolve and validate release tag
+        id: resolve
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            tag="$INPUT_TAG"
+          else
+            tag="$REF_NAME"
+          fi
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid semantic version tag: ${tag}" >&2
+            exit 1
+          fi
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout tag (full history)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: refs/tags/${{ steps.resolve.outputs.tag }}
+          fetch-depth: 0
+
+      - name: Download and verify pinned Gitleaks binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          url="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${archive}"
+          tmpdir="$(mktemp -d)"
+          curl -fsSL --retry 3 --retry-delay 3 -o "${tmpdir}/${archive}" "${url}"
+          echo "${GITLEAKS_SHA256}  ${tmpdir}/${archive}" | sha256sum -c -
+          tar -xzf "${tmpdir}/${archive}" -C "${tmpdir}" gitleaks
+          install -m 0755 "${tmpdir}/gitleaks" "${RUNNER_TEMP}/gitleaks"
+          rm -rf "${tmpdir}"
+
+      - name: Run Gitleaks secret scan
+        shell: bash
+        run: |
+          set -euo pipefail
+          "${RUNNER_TEMP}/gitleaks" git --config .gitleaks.toml --redact --verbose
+          "${RUNNER_TEMP}/gitleaks" dir --config .gitleaks.toml --redact --verbose .
+
+      - name: Run shell, Python, LF, executable-bit, and patch checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          for f in start.sh stop.sh scripts/*.sh openwhispr/*.sh; do
+            bash -n "$f"
+          done
+          exec_sh=(start.sh stop.sh scripts/prepare.sh openwhispr/*.sh)
+          shellcheck -x "${exec_sh[@]}"
+          shellcheck -s bash -e SC2034 scripts/banner.sh scripts/config.sh
+          py_files=(app/*.py tools/*.py openwhispr/*.py)
+          python3 -m py_compile "${py_files[@]}"
+          python3 - <<'PY'
+          import pathlib, subprocess, sys
+
+          root = pathlib.Path(".")
+          errors = []
+
+          text_globs = [
+              "start.sh",
+              "stop.sh",
+              "scripts/*.sh",
+              "app/*.py",
+              "tools/*.py",
+              "openwhispr/*.py",
+              "openwhispr/*.sh",
+              "openwhispr/*.ps1",
+              "openwhispr/*.json",
+              "openwhispr/*.md",
+              "patches/openwhispr/*.patch",
+              "litellm/*.yaml",
+              ".env.example",
+              ".github/workflows/*.yml",
+              ".github/release.yml",
+              ".pre-commit-config.yaml",
+              ".gitleaks.toml",
+              ".gitattributes",
+              ".gitignore",
+              "CHANGELOG.md",
+              "CONTRIBUTING.md",
+              "README.md",
+              "CREDITS.md",
+          ]
+          for pattern in text_globs:
+              for path in sorted(root.glob(pattern)):
+                  if path.is_file() and b"\r" in path.read_bytes():
+                      errors.append(f"CR/CRLF detected in {path.as_posix()}")
+
+          exec_scripts = [
+              "start.sh",
+              "stop.sh",
+              "scripts/prepare.sh",
+              "openwhispr/build-from-source.sh",
+              "openwhispr/build-from-source.ps1",
+          ]
+          ls_out = subprocess.check_output(["git", "ls-files", "-s", "--", *exec_scripts], text=True)
+          modes = {parts[3]: parts[0] for line in ls_out.splitlines() if len(parts := line.split()) >= 4}
+          for rel in exec_scripts:
+              p = root / rel
+              if not p.is_file() or not (p.stat().st_mode & 0o111) or modes.get(rel) != "100755":
+                  errors.append(f"Executable check failed for {rel} (git mode: {modes.get(rel)!r})")
+
+          patches = sorted((root / "patches" / "openwhispr").glob("*.patch"))
+          if not patches:
+              errors.append("No patches found under patches/openwhispr/")
+          for idx, p in enumerate(patches, start=1):
+              if not p.name.startswith(f"{idx:04d}-"):
+                  errors.append(f"Patch {p.name} out of sequence (expected {idx:04d}-)")
+              text = p.read_text(encoding="utf-8", errors="strict")
+              if "diff --git " not in text or "\n@@ " not in text:
+                  errors.append(f"Patch {p.name} missing valid unified diff headers")
+
+          if errors:
+              for err in errors:
+                  print(f"::error::{err}", file=sys.stderr)
+              sys.exit(1)
+          print(f"Release gate passed ({len(patches)} patch(es), scripts, tools, LF and +x verified).")
+          PY
+
+  release:
+    name: Build Archive & Publish GitHub Release
+    needs: gate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout tag (full history)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: refs/tags/${{ needs.gate.outputs.tag }}
+          fetch-depth: 0
+
+      - name: Generate structured Release Tag Notes
+        shell: bash
+        env:
+          TAG: ${{ needs.gate.outputs.tag }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, pathlib, re, subprocess
+
+          tag = os.environ["TAG"]
+          repo = os.environ["REPOSITORY"]
+          version = tag.lstrip("v")
+
+          tag_commit = subprocess.check_output(["git", "rev-parse", f"{tag}^{{commit}}"], text=True).strip()
+          tags_raw = subprocess.check_output(
+              ["git", "tag", "--merged", tag, "--list", "v*.*.*", "--sort=-v:refname"],
+              text=True,
+          ).splitlines()
+          candidates = []
+          for t in tags_raw:
+              if t == tag:
+                  continue
+              t_commit = subprocess.check_output(["git", "rev-parse", f"{t}^{{commit}}"], text=True).strip()
+              if t_commit != tag_commit:
+                  candidates.append(t)
+          if "-" not in tag:
+              prev_tag = next((t for t in candidates if "-" not in t), candidates[0] if candidates else "")
+          else:
+              prev_tag = candidates[0] if candidates else ""
+
+          rev_range = f"{prev_tag}..{tag}" if prev_tag else tag
+          log_raw = subprocess.check_output(
+              ["git", "log", "--no-merges", "--format=%H\x1f%h\x1f%s\x1f%an\x1f%b\x1e", rev_range],
+              text=True,
+          )
+
+          cc_re = re.compile(
+              r"^(feat|fix|docs|chore|ci|refactor|perf|test|build|style|revert|ops)(?:\(([^)]+)\))?(!)?:\s*(.+)$"
+          )
+
+          sections = {
+              "breaking": [],
+              "feat": [],
+              "perf": [],
+              "fix": [],
+              "ci": [],
+              "docs": [],
+              "refactor": [],
+              "other": [],
+          }
+          all_commits = []
+
+          for record in log_raw.split("\x1e"):
+              record = record.strip("\n")
+              if not record or "\x1f" not in record:
+                  continue
+              parts = record.split("\x1f", 4)
+              if len(parts) < 5:
+                  continue
+              full_sha, short_sha, subject, author, body = parts
+              all_commits.append((short_sha, subject, author))
+
+              m = cc_re.match(subject)
+              if m:
+                  ctype, scope, bang, desc = m.groups()
+                  scope_prefix = f"**{scope}:** " if scope else ""
+                  bullet = f"- {scope_prefix}{desc} (`{short_sha}`)"
+                  if bang or "BREAKING CHANGE:" in body or "BREAKING-CHANGE:" in body:
+                      sections["breaking"].append(bullet)
+                  if ctype == "feat":
+                      sections["feat"].append(bullet)
+                  elif ctype == "perf":
+                      sections["perf"].append(bullet)
+                  elif ctype == "fix":
+                      sections["fix"].append(bullet)
+                  elif ctype in ("ci", "build", "ops"):
+                      sections["ci"].append(bullet)
+                  elif ctype == "docs":
+                      sections["docs"].append(bullet)
+                  elif ctype in ("refactor", "test", "style", "revert"):
+                      sections["refactor"].append(bullet)
+                  else:
+                      sections["other"].append(bullet)
+              else:
+                  sections["other"].append(f"- {subject} (`{short_sha}`)")
+
+          changelog_excerpt = ""
+          cl_path = pathlib.Path("CHANGELOG.md")
+          if cl_path.is_file():
+              cl_text = cl_path.read_text(encoding="utf-8")
+              pat = re.compile(
+                  rf"^## \[{re.escape(version)}\][^\n]*\n(.*?)(?=^## \[|^\[[^\]]+\]: |\Z)",
+                  re.MULTILINE | re.DOTALL,
+              )
+              cm = pat.search(cl_text)
+              if cm:
+                  changelog_excerpt = cm.group(1).strip()
+
+          lines = [f"# Release {tag}", ""]
+          if changelog_excerpt:
+              lines.extend(["## Release Highlights", "", changelog_excerpt, ""])
+
+          section_titles = [
+              ("breaking", "Breaking Changes"),
+              ("feat", "Features"),
+              ("perf", "Performance"),
+              ("fix", "Bug Fixes"),
+              ("ci", "CI/CD & Tooling"),
+              ("docs", "Documentation"),
+              ("refactor", "Refactoring & Tests"),
+              ("other", "Maintenance & Other Changes"),
+          ]
+          lines.append("## Changes by Category")
+          lines.append("")
+          wrote_any = False
+          for key, title in section_titles:
+              if sections[key]:
+                  wrote_any = True
+                  lines.append(f"### {title}")
+                  lines.append("")
+                  lines.extend(sections[key])
+                  lines.append("")
+          if not wrote_any:
+              lines.extend(["No commits in release range.", ""])
+
+          lines.append("## Commits")
+          lines.append("")
+          for short_sha, subject, author in all_commits:
+              lines.append(f"- `{short_sha}` {subject} — {author}")
+          lines.append("")
+
+          if prev_tag:
+              compare_url = f"https://github.com/{repo}/compare/{prev_tag}...{tag}"
+              lines.append(f"**Full Changelog**: {compare_url}")
+          else:
+              commits_url = f"https://github.com/{repo}/commits/{tag}"
+              lines.append(f"**Full Commit History**: {commits_url}")
+          lines.append("")
+
+          pathlib.Path("release-notes.md").write_text("\n".join(lines), encoding="utf-8", newline="\n")
+          print(f"Generated release-notes.md ({len(all_commits)} commits, prev_tag={prev_tag or 'none'}).")
+          PY
+
+      - name: Build release archive and SHA256SUMS.txt
+        shell: bash
+        env:
+          TAG: ${{ needs.gate.outputs.tag }}
+          REPO_NAME: ${{ github.event.repository.name }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          archive="${REPO_NAME}-${TAG}.tar.gz"
+          git archive --format=tar.gz --prefix="${REPO_NAME}-${TAG}/" -o "dist/${archive}" "${TAG}"
+          (
+            cd dist
+            sha256sum "${archive}" > SHA256SUMS.txt
+            cat SHA256SUMS.txt
+          )
+
+      - name: Publish or update GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.gate.outputs.tag }}
+          REPO_NAME: ${{ github.event.repository.name }}
+        run: |
+          set -euo pipefail
+          archive="dist/${REPO_NAME}-${TAG}.tar.gz"
+          if [[ "$TAG" == *-* ]]; then
+            prerelease=true
+          else
+            prerelease=false
+          fi
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" \
+              --title "$TAG" \
+              --notes-file release-notes.md \
+              --prerelease="$prerelease"
+            gh release upload "$TAG" "$archive" dist/SHA256SUMS.txt --clobber
+          else
+            extra_flags=()
+            if [[ "$prerelease" == true ]]; then
+              extra_flags+=(--prerelease)
+            else
+              extra_flags+=(--latest)
+            fi
+            gh release create "$TAG" "$archive" dist/SHA256SUMS.txt \
+              --title "$TAG" \
+              --notes-file release-notes.md \
+              "${extra_flags[@]}"
+          fi

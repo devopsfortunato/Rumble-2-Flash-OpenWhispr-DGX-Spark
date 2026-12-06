@@ -8,6 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/devopsfortunato/Rumble-2-Flash-OpenWhispr-DGX-Spark/actions/workflows/ci.yml"><img src="https://github.com/devopsfortunato/Rumble-2-Flash-OpenWhispr-DGX-Spark/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="https://github.com/devopsfortunato/Rumble-2-Flash-OpenWhispr-DGX-Spark/releases/latest"><img src="https://img.shields.io/github/v/release/devopsfortunato/Rumble-2-Flash-OpenWhispr-DGX-Spark?display_name=tag&amp;sort=semver" alt="Latest Release"></a>
 </p>
 
 Host **[Reson8/Rumble-2-Flash](https://huggingface.co/Reson8/Rumble-2-Flash)** (0.5B parameters, `Qwen3ASRForConditionalGeneration`, 45 languages, Apache 2.0) on an **NVIDIA DGX Spark** or **any NVIDIA CUDA GPU machine** (it needs only ~1 GiB of VRAM), then point **[OpenWhispr](https://github.com/OpenWhispr/openwhispr)** on your desktop (Windows, macOS or Linux) straight at `http://<server-ip>:8104/v1` for **100% self-hosted dictation, file uploads and live meeting Note Recording**. No cloud calls and no gateway are required.
