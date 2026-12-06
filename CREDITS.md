@@ -17,7 +17,3 @@ This repository is a self-contained serving recipe, OpenWhispr integration toolk
 
 - **NVIDIA**: the [PyTorch container](https://catalog.ngc.nvidia.com/orgs/nvidia/containers/pytorch) (`nvcr.io/nvidia/pytorch:26.07-py3`) the image is based on.
 - **Hugging Face `transformers`**, **FastAPI**, **Uvicorn**, **FFmpeg**, and **libsndfile**: audio decoding, batching, and HTTP serving inside the container.
-
-## Recipe Template
-
-- **MiaAI-Lab** (Mia's AI Lab): the `start.sh` / `stop.sh` / `scripts/prepare.sh` / `scripts/config.sh` DGX Spark recipe lifecycle and repository hygiene conventions, adapted from its DGX Spark recipes.

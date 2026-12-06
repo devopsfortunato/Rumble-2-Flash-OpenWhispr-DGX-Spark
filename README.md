@@ -1,7 +1,7 @@
 <h1 align="center">Rumble-2-Flash + OpenWhispr on one DGX Spark</h1>
 
 <p align="center">
-  <sub>by <a href="https://github.com/devopsfortunato">devopsfortunato</a> · adapted from <a href="https://x.com/MiaAI_lab">Mia's AI Lab</a>'s DGX Spark recipe template</sub>
+  <sub>by <a href="https://github.com/devopsfortunato">devopsfortunato</a></sub>
   <br>
   <sub><b>Reson8/Rumble-2-Flash</b> (0.5B Qwen3-ASR · 45 languages · ~1 GiB GPU) · <b>OpenWhispr</b> 100% local voice &amp; live meetings</sub>
 </p>

@@ -31,7 +31,4 @@ Third-party software in the container image
   Uvicorn, python-multipart, soundfile, librosa, FFmpeg, libsndfile) keep their respective
   open-source licenses. This project's Apache-2.0 license covers its own work only.
 
-Recipe lifecycle template
-  Adapted from MiaAI-Lab's DGX Spark recipe template (Apache-2.0).
-
 See CREDITS.md for everyone this project builds on.
